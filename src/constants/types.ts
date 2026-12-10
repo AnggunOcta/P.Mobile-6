@@ -37,6 +37,12 @@ export interface RentalItem {
   rating: number;
   distanceKm?: number;
   area?: string;
+  district?: string;
+  city?: string;
+  province?: string;
+  address?: string;
+  latitude?: number;
+  longitude?: number;
   imageSeed: string;
   imageUrl?: string;
   badge?: string; // opsional

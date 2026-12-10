@@ -1,16 +1,31 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router"; // Modul 2: Router untuk navigasi
+import { useState } from "react";
 import { Image, Pressable, Text, View } from "react-native";
 import { colors, styles } from "../theme/styles";
 import { formatDistance, formatRupiah } from "../constants/data";
-import { RentalItem } from "../constants/types";
+import { CategoryId, RentalItem } from "../constants/types";
+import { formatDistanceFromUser, getItemLocationLabel } from "../lib/location";
+
+const categoryPlaceholderIcon: Record<CategoryId, keyof typeof Ionicons.glyphMap> = {
+  elektronik: "hardware-chip-outline",
+  fashion: "shirt-outline",
+  outdoor: "trail-sign-outline",
+  aksesoris: "cube-outline",
+  acara: "sparkles-outline",
+};
 
 interface Props {
   item: RentalItem;
+  calculatedDistanceKm?: number | null;
 }
 
-export default function ItemCard({ item }: Props) {
+export default function ItemCard({ item, calculatedDistanceKm }: Props) {
   const router = useRouter();
+  const locationLabel = getItemLocationLabel(item);
+  const imageUri = item.imageUrl?.trim() || null;
+  const [failedImageUri, setFailedImageUri] = useState<string | null>(null);
+  const shouldShowImage = Boolean(imageUri) && failedImageUri !== imageUri;
 
   // Modul 2: Navigasi menggunakan router.push() ke Dynamic Route
   const handleOpenDetail = () => {
@@ -22,10 +37,21 @@ export default function ItemCard({ item }: Props) {
 
   return (
     <Pressable style={styles.card} onPress={handleOpenDetail}>
-      <Image
-        source={{ uri: item.imageUrl ?? `https://picsum.photos/seed/${item.imageSeed}/400/300` }}
-        style={styles.cardImage}
-      />
+      {shouldShowImage && imageUri ? (
+        <Image
+          source={{ uri: imageUri }}
+          style={styles.cardImage}
+          onError={() => setFailedImageUri(imageUri)}
+        />
+      ) : (
+        <View style={[styles.cardImage, styles.cardImagePlaceholder]}>
+          <Ionicons
+            name={categoryPlaceholderIcon[item.categoryId] ?? "image-outline"}
+            size={36}
+            color={colors.muted}
+          />
+        </View>
+      )}
       <View style={styles.ratingPill}>
         <Ionicons name="star" size={12} color={colors.primary} />
         <Text style={styles.ratingText}>{item.rating.toFixed(1)}</Text>
@@ -33,13 +59,25 @@ export default function ItemCard({ item }: Props) {
 
       <View style={styles.cardMeta}>
         <Ionicons name="navigate" size={12} color={colors.primary} />
-        <Text style={styles.cardMetaText}>
-          {item.distanceKm !== undefined && item.area
-            ? `${formatDistance(item.distanceKm)} • ${item.area}`
-            : "Data dari External API"}
+        <Text style={styles.cardMetaText} numberOfLines={1}>
+          {typeof calculatedDistanceKm === "number"
+            ? formatDistanceFromUser(calculatedDistanceKm)
+            : item.distanceKm !== undefined && item.area
+              ? `${formatDistance(item.distanceKm)} • ${item.area}`
+              : "Data dari External API"}
         </Text>
       </View>
       <Text style={styles.cardName} numberOfLines={2}>{item.name}</Text>
+      <View style={styles.cardLocationRow}>
+        <Ionicons
+          name={locationLabel ? "location" : "location-outline"}
+          size={12}
+          color={locationLabel ? colors.primary : colors.muted}
+        />
+        <Text style={styles.cardLocationText} numberOfLines={1}>
+          {locationLabel ?? "Lokasi tidak tersedia"}
+        </Text>
+      </View>
 
       {item.badge ? (
         <View style={styles.badge}>

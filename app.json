@@ -26,7 +26,13 @@
     "plugins": [
       "expo-router",
       "expo-status-bar",
-      "expo-font"
+      "expo-font",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Sewakuy membutuhkan akses lokasi untuk menampilkan wilayah Anda saat ini."
+        }
+      ]
     ]
   }
 }

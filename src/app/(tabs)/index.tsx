@@ -1,12 +1,16 @@
 import { Ionicons } from "@expo/vector-icons";
+import * as Location from "expo-location";
 import { useRouter } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
   FlatList,
   Image,
   Modal,
+  Platform,
   Pressable,
+  ScrollView,
   Text,
   TextInput,
   View,
@@ -31,6 +35,14 @@ import { colors, styles } from "../../theme/styles";
 import { useAuth } from "../../context/AuthContext";
 import { useNotifications } from "../../context/NotificationContext";
 import { useProfileMedia } from "../../context/ProfileMediaContext";
+import {
+  calculateHaversineDistanceKm,
+  Coordinates,
+  fetchCurrentUserLocation,
+  getItemLocationLabel,
+  LOCATION_AREAS,
+  resolveLocationsCoordinates,
+} from "../../lib/location";
 
 // Custom function: judul section yang bisa dipakai ulang
 const renderSectionHeader = (title: string, link?: string) => (
@@ -53,22 +65,24 @@ type Recommendation =
   | "Rekomendasi"
   | "Harga terendah"
   | "Harga tertinggi"
-  | "Rating tertinggi";
-type LocationFilter = "Semua lokasi" | "Jakarta Selatan" | "Jakarta Pusat";
+  | "Rating tertinggi"
+  | "Terdekat dari Kamu";
+type LocationFilter = string;
 
-const locationAreas: Record<
-  Exclude<LocationFilter, "Semua lokasi">,
-  string[]
-> = {
-  "Jakarta Selatan": [
-    "tebet",
-    "cilandak",
-    "jagakarsa",
-    "kemang",
-    "pasar minggu",
-  ],
-  "Jakarta Pusat": ["menteng"],
-};
+const sortOptions: {
+  value: Recommendation;
+  label: string;
+  icon: keyof typeof Ionicons.glyphMap;
+}[] = [
+  { value: "Rating tertinggi", label: "Rating Tertinggi", icon: "star-outline" },
+  { value: "Harga terendah", label: "Harga Terendah", icon: "pricetag-outline" },
+  { value: "Rekomendasi", label: "Rekomendasi", icon: "sparkles-outline" },
+  {
+    value: "Terdekat dari Kamu",
+    label: "Terdekat dari Kamu",
+    icon: "navigate-outline",
+  },
+];
 
 const featuredCategories: BrowseCategory[] = [
   {
@@ -138,6 +152,21 @@ export default function Index() {
   const [query, setQuery] = useState<string>("");
   const [selectedLocation, setSelectedLocation] =
     useState<LocationFilter>("Semua lokasi");
+  const [isLocationModalVisible, setLocationModalVisible] = useState(false);
+  const [isSortModalVisible, setSortModalVisible] = useState(false);
+  const [userLocation, setUserLocation] = useState<string>("Jakarta Selatan");
+  const [userCoords, setUserCoords] = useState<Coordinates | null>(null);
+  const [locationPermissionDenied, setLocationPermissionDenied] =
+    useState(false);
+  const [productCoordsByLabel, setProductCoordsByLabel] = useState<
+    Record<string, Coordinates | null>
+  >({});
+  const [isGeocodingProducts, setIsGeocodingProducts] = useState(false);
+  const [isLocating, setIsLocating] = useState(false);
+  const [locationStatusMessage, setLocationStatusMessage] = useState<
+    string | null
+  >(null);
+  const hasRequestedLocationOnMountRef = useRef(false);
   const [recommendation, setRecommendation] =
     useState<Recommendation>("Rekomendasi");
   const [catalogItems, setCatalogItems] = useState<RentalItem[]>(items);
@@ -188,6 +217,145 @@ export default function Index() {
       .catch(handleExternalItemsError);
   };
 
+  useEffect(() => {
+    let isActive = true;
+
+    const initUserLocation = async () => {
+      try {
+        const currentPermission =
+          await Location.getForegroundPermissionsAsync();
+        if (!isActive) return;
+
+        // Minta izin lokasi maksimal satu kali otomatis saat awal jika statusnya belum ditentukan.
+        const shouldRequest =
+          currentPermission.status === "undetermined" &&
+          !hasRequestedLocationOnMountRef.current;
+
+        if (currentPermission.status !== "granted" && !shouldRequest) {
+          if (currentPermission.status === "denied") {
+            setLocationPermissionDenied(true);
+            setLocationStatusMessage("Izin lokasi ditolak.");
+          }
+          return;
+        }
+
+        if (shouldRequest) {
+          hasRequestedLocationOnMountRef.current = true;
+        }
+
+        setIsLocating(true);
+        const result = await fetchCurrentUserLocation({
+          requestPermission: shouldRequest,
+        });
+        if (!isActive) return;
+
+        if (result.status === "granted") {
+          setUserCoords(result.coords);
+          setLocationPermissionDenied(false);
+          if (result.label) {
+            setUserLocation(result.label);
+            setLocationStatusMessage(null);
+          } else if (result.warning) {
+            setLocationStatusMessage(result.warning);
+          }
+        } else {
+          setLocationPermissionDenied(result.status === "denied");
+          setLocationStatusMessage(result.message);
+        }
+      } catch {
+        // Pertahankan lokasi sebelumnya agar aplikasi tidak crash.
+      } finally {
+        if (isActive) setIsLocating(false);
+      }
+    };
+
+    initUserLocation();
+
+    return () => {
+      isActive = false;
+    };
+  }, []);
+
+  const handleRefreshUserLocation = useCallback(async () => {
+    if (isLocating) return;
+
+    setIsLocating(true);
+    try {
+      const result = await fetchCurrentUserLocation({
+        requestPermission: true,
+      });
+
+      if (result.status === "granted") {
+        setUserCoords(result.coords);
+        setLocationPermissionDenied(false);
+        if (result.label) {
+          setUserLocation(result.label);
+          setLocationStatusMessage(null);
+        } else if (result.warning) {
+          setLocationStatusMessage(result.warning);
+        }
+        return;
+      }
+
+      setLocationPermissionDenied(result.status === "denied");
+      setLocationStatusMessage(result.message);
+
+      if (result.status === "denied") {
+        const deniedDetail = result.canAskAgain
+          ? `Izin lokasi ditolak. Lokasi tetap menampilkan ${userLocation}.`
+          : `Izin lokasi ditolak. Aktifkan izin lokasi di pengaturan perangkat untuk memperbarui lokasi GPS.\n\nLokasi saat ini: ${userLocation}.`;
+
+        if (Platform.OS === "web") {
+          if (typeof window !== "undefined" && typeof window.alert === "function") {
+            window.alert(deniedDetail);
+          }
+        } else {
+          Alert.alert("Izin Lokasi Ditolak", deniedDetail);
+        }
+        return;
+      }
+
+      const unavailableDetail = `${result.message} Lokasi tetap menampilkan ${userLocation}.`;
+      if (Platform.OS === "web") {
+        if (typeof window !== "undefined" && typeof window.alert === "function") {
+          window.alert(unavailableDetail);
+        }
+      } else {
+        Alert.alert("Lokasi Tidak Tersedia", unavailableDetail);
+      }
+    } finally {
+      setIsLocating(false);
+    }
+  }, [isLocating, userLocation]);
+
+  const handleLocationPress = () => {
+    const statusLine = locationStatusMessage
+      ? `\nStatus: ${locationStatusMessage}`
+      : "";
+    const message = `Lokasi saat ini: ${userLocation}${statusLine}`;
+
+    if (Platform.OS === "web") {
+      if (
+        typeof window !== "undefined" &&
+        typeof window.confirm === "function" &&
+        window.confirm(`${message}\n\nPerbarui lokasi menggunakan GPS?`)
+      ) {
+        void handleRefreshUserLocation();
+      }
+      return;
+    }
+
+    Alert.alert("Lokasi Anda", message, [
+      {
+        text: "Perbarui Lokasi (GPS)",
+        onPress: () => {
+          void handleRefreshUserLocation();
+        },
+      },
+      { text: "Tutup", style: "cancel" },
+    ]);
+  };
+
   const browseItems = useMemo(() => {
     const uniqueItems = new Map<string, RentalItem>();
     [...catalogItems, ...items, ...categoryFallbackItems].forEach((item) => {
@@ -195,14 +363,127 @@ export default function Index() {
     });
     return [...uniqueItems.values()];
   }, [catalogItems]);
+
+  useEffect(() => {
+    if (!userCoords) return;
+
+    const labelsToResolve = Array.from(
+      new Set(
+        browseItems
+          .filter(
+            (item) =>
+              item.latitude === undefined || item.longitude === undefined,
+          )
+          .map((item) => getItemLocationLabel(item))
+          .filter((label): label is string => Boolean(label))
+          .filter((label) => !(label in productCoordsByLabel)),
+      ),
+    );
+
+    if (labelsToResolve.length === 0) return;
+
+    let isActive = true;
+    const resolveCoords = async () => {
+      setIsGeocodingProducts(true);
+      try {
+        const nextCache = await resolveLocationsCoordinates(
+          labelsToResolve,
+          productCoordsByLabel,
+        );
+        if (isActive) {
+          setProductCoordsByLabel(nextCache);
+        }
+      } finally {
+        if (isActive) {
+          setIsGeocodingProducts(false);
+        }
+      }
+    };
+
+    void resolveCoords();
+
+    return () => {
+      isActive = false;
+    };
+  }, [userCoords, browseItems, productCoordsByLabel]);
+
+  const getItemDistanceKm = useCallback(
+    (item: RentalItem): number | null => {
+      if (!userCoords) return null;
+
+      const explicitCoords =
+        typeof item.latitude === "number" && typeof item.longitude === "number"
+          ? { latitude: item.latitude, longitude: item.longitude }
+          : null;
+      const locationLabel = getItemLocationLabel(item);
+      const geocodedCoords = locationLabel
+        ? (productCoordsByLabel[locationLabel] ?? null)
+        : null;
+      const targetCoords = explicitCoords ?? geocodedCoords;
+
+      if (!targetCoords) return null;
+      return calculateHaversineDistanceKm(userCoords, targetCoords);
+    },
+    [userCoords, productCoordsByLabel],
+  );
+
+  const availableLocations = useMemo(() => {
+    const productAreas = Array.from(
+      new Set(
+        browseItems
+          .flatMap((item) => [
+            item.area?.trim(),
+            item.district?.trim(),
+            item.city?.trim(),
+          ])
+          .filter((value): value is string => Boolean(value)),
+      ),
+    ).sort((a, b) => a.localeCompare(b, "id"));
+
+    const areaSet = new Set(productAreas.map((area) => area.toLowerCase()));
+    const regionGroups = Object.keys(LOCATION_AREAS).filter((region) =>
+      LOCATION_AREAS[region].some((area) => areaSet.has(area)),
+    );
+
+    return Array.from(
+      new Set(["Semua lokasi", ...regionGroups, ...productAreas]),
+    );
+  }, [browseItems]);
+
   //synchronous programming
   const filtered: RentalItem[] = useMemo(() => {
     const keyword = query.trim().toLowerCase();
+    const normalizedSelectedLocation = selectedLocation.trim().toLowerCase();
+    const mappedRegionAreas = LOCATION_AREAS[selectedLocation];
+
     const result = browseItems.filter((item) => {
+      const normalizedItemArea = item.area?.trim().toLowerCase();
+      const normalizedItemDistrict = item.district?.trim().toLowerCase();
+      const normalizedItemCity = item.city?.trim().toLowerCase();
+      const normalizedItemAddress = item.address?.trim().toLowerCase();
+      const hasAnyLocation = Boolean(
+        normalizedItemArea ||
+          normalizedItemDistrict ||
+          normalizedItemCity ||
+          normalizedItemAddress,
+      );
+
       const matchesLocation =
-        selectedLocation === "Semua lokasi" ||
-        item.area === undefined ||
-        locationAreas[selectedLocation].includes(item.area.toLowerCase());
+        selectedLocation === "Semua lokasi"
+          ? true
+          : hasAnyLocation &&
+            (mappedRegionAreas
+              ? (normalizedItemArea
+                  ? mappedRegionAreas.includes(normalizedItemArea)
+                  : false) ||
+                (normalizedItemDistrict
+                  ? mappedRegionAreas.includes(normalizedItemDistrict)
+                  : false) ||
+                normalizedItemCity === normalizedSelectedLocation
+              : normalizedItemArea === normalizedSelectedLocation ||
+                normalizedItemDistrict === normalizedSelectedLocation ||
+                normalizedItemCity === normalizedSelectedLocation ||
+                normalizedItemAddress === normalizedSelectedLocation);
 
       return (
         matchesCategory(item, selected) &&
@@ -220,9 +501,29 @@ export default function Index() {
     if (recommendation === "Rating tertinggi") {
       return result.sort((a, b) => b.rating - a.rating);
     }
+    if (recommendation === "Terdekat dari Kamu") {
+      if (!userCoords) return result;
+
+      return result.sort((a, b) => {
+        const distA = getItemDistanceKm(a);
+        const distB = getItemDistanceKm(b);
+        if (distA !== null && distB !== null) return distA - distB;
+        if (distA !== null) return -1;
+        if (distB !== null) return 1;
+        return 0;
+      });
+    }
 
     return result;
-  }, [browseItems, selected, query, selectedLocation, recommendation]);
+  }, [
+    browseItems,
+    selected,
+    query,
+    selectedLocation,
+    recommendation,
+    userCoords,
+    getItemDistanceKm,
+  ]);
   const handleOpenNotifications = () => {
     setNotificationModalVisible(true);
     markAllAsRead();
@@ -239,38 +540,41 @@ export default function Index() {
         "Kategori");
 
   const chooseLocation = () => {
-    Alert.alert(
-      "Pilih Lokasi",
-      "Filter produk berdasarkan area yang tersedia.",
-      [
-        {
-          text: "Semua lokasi",
-          onPress: () => setSelectedLocation("Semua lokasi"),
-        },
-        {
-          text: "Jakarta Selatan",
-          onPress: () => setSelectedLocation("Jakarta Selatan"),
-        },
-        {
-          text: "Jakarta Pusat",
-          onPress: () => setSelectedLocation("Jakarta Pusat"),
-        },
-      ],
-    );
+    setLocationModalVisible(true);
   };
 
   const chooseRecommendation = () => {
-    Alert.alert("Urutkan Produk", "Pilih cara menampilkan produk.", [
-      { text: "Rekomendasi", onPress: () => setRecommendation("Rekomendasi") },
-      {
-        text: "Harga terendah",
-        onPress: () => setRecommendation("Harga terendah"),
-      },
-      {
-        text: "Rating tertinggi",
-        onPress: () => setRecommendation("Rating tertinggi"),
-      },
-    ]);
+    setSortModalVisible(true);
+  };
+
+  const handleSelectRecommendation = (option: Recommendation) => {
+    setRecommendation(option);
+    setSortModalVisible(false);
+
+    if (option === "Terdekat dari Kamu" && !userCoords) {
+      const infoMessage =
+        "Lokasi GPS pengguna diperlukan untuk mengurutkan produk berdasarkan jarak terdekat.";
+
+      if (Platform.OS === "web") {
+        if (
+          typeof window !== "undefined" &&
+          typeof window.confirm === "function" &&
+          window.confirm(`${infoMessage}\n\nAktifkan atau perbarui lokasi sekarang?`)
+        ) {
+          void handleRefreshUserLocation();
+        }
+      } else {
+        Alert.alert("Lokasi Diperlukan", infoMessage, [
+          {
+            text: "Aktifkan Lokasi",
+            onPress: () => {
+              void handleRefreshUserLocation();
+            },
+          },
+          { text: "Nanti", style: "cancel" },
+        ]);
+      }
+    }
   };
 
   // 2 barang terdekat
@@ -419,6 +723,40 @@ export default function Index() {
         </Pressable>
       </View>
 
+      {recommendation === "Terdekat dari Kamu" && !userCoords ? (
+        <View style={styles.sortGpsNotice}>
+          <Ionicons name="location-outline" size={18} color={colors.primary} />
+          <Text style={styles.sortGpsNoticeText}>
+            {locationPermissionDenied
+              ? "Izin lokasi diperlukan untuk mengurutkan produk terdekat."
+              : "Lokasi GPS belum tersedia untuk menghitung jarak terdekat."}
+          </Text>
+          <Pressable
+            style={styles.sortGpsNoticeBtn}
+            onPress={() => {
+              void handleRefreshUserLocation();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Aktifkan lokasi GPS"
+          >
+            <Text style={styles.sortGpsNoticeBtnText}>
+              {isLocating ? "Memuat..." : "Aktifkan"}
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {recommendation === "Terdekat dari Kamu" &&
+      userCoords &&
+      isGeocodingProducts ? (
+        <View style={styles.sortGpsNotice}>
+          <ActivityIndicator size="small" color={colors.primary} />
+          <Text style={styles.sortGpsNoticeText}>
+            Menghitung jarak produk dari lokasimu...
+          </Text>
+        </View>
+      ) : null}
+
       {/* Judul list */}
       {renderSectionHeader(selectedCategoryLabel, `${filtered.length} produk`)}
     </View>
@@ -431,7 +769,9 @@ export default function Index() {
         <View key={item.id} style={styles.nearCard}>
           <Image
             source={{
-              uri: `https://picsum.photos/seed/${item.imageSeed}/200/200`,
+              uri:
+                item.imageUrl ??
+                `https://picsum.photos/seed/${item.imageSeed}/200/200`,
             }}
             style={styles.nearImage}
           />
@@ -487,6 +827,174 @@ export default function Index() {
 
   return (
     <SafeAreaView style={styles.safe} edges={["top"]}>
+      <Modal
+        visible={isSortModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setSortModalVisible(false)}
+      >
+        <View style={styles.categoryModalRoot}>
+          <Pressable
+            style={styles.categoryModalBackdrop}
+            onPress={() => setSortModalVisible(false)}
+            accessibilityRole="button"
+            accessibilityLabel="Tutup urutan produk"
+          />
+          <View style={styles.categoryModalSheet}>
+            <View style={styles.categoryModalHeader}>
+              <View style={styles.categoryModalHeading}>
+                <Text style={styles.categoryModalTitle}>Urutkan Produk</Text>
+                <Text style={styles.categoryModalSubtitle}>
+                  Pilih cara menampilkan produk.
+                </Text>
+              </View>
+              <Pressable
+                style={styles.categoryModalClose}
+                onPress={() => setSortModalVisible(false)}
+                accessibilityRole="button"
+                accessibilityLabel="Tutup"
+              >
+                <Ionicons name="close" size={22} color={colors.text} />
+              </Pressable>
+            </View>
+            {sortOptions.map((option) => {
+              const isActive = recommendation === option.value;
+              return (
+                <Pressable
+                  key={option.value}
+                  style={[
+                    styles.locationOptionItem,
+                    isActive && styles.locationOptionItemActive,
+                  ]}
+                  onPress={() => handleSelectRecommendation(option.value)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isActive }}
+                >
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 8,
+                    }}
+                  >
+                    <Ionicons
+                      name={option.icon}
+                      size={18}
+                      color={isActive ? colors.primary : colors.muted}
+                    />
+                    <Text
+                      style={[
+                        styles.locationOptionText,
+                        isActive && styles.locationOptionTextActive,
+                      ]}
+                    >
+                      {option.label}
+                    </Text>
+                  </View>
+                  {isActive ? (
+                    <Ionicons
+                      name="checkmark-circle"
+                      size={20}
+                      color={colors.primary}
+                    />
+                  ) : null}
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      </Modal>
+      <Modal
+        visible={isLocationModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setLocationModalVisible(false)}
+      >
+        <View style={styles.categoryModalRoot}>
+          <Pressable
+            style={styles.categoryModalBackdrop}
+            onPress={() => setLocationModalVisible(false)}
+            accessibilityRole="button"
+            accessibilityLabel="Tutup filter lokasi"
+          />
+          <View style={styles.categoryModalSheet}>
+            <View style={styles.categoryModalHeader}>
+              <View style={styles.categoryModalHeading}>
+                <Text style={styles.categoryModalTitle}>
+                  Filter Lokasi Produk
+                </Text>
+                <Text style={styles.categoryModalSubtitle}>
+                  Pilih wilayah pemilik barang yang tersedia
+                </Text>
+              </View>
+              <Pressable
+                style={styles.categoryModalClose}
+                onPress={() => setLocationModalVisible(false)}
+                accessibilityRole="button"
+                accessibilityLabel="Tutup"
+              >
+                <Ionicons name="close" size={22} color={colors.text} />
+              </Pressable>
+            </View>
+            <ScrollView
+              style={{ maxHeight: 340 }}
+              showsVerticalScrollIndicator={false}
+            >
+              {availableLocations.map((locationOption) => {
+                const isActive = selectedLocation === locationOption;
+                return (
+                  <Pressable
+                    key={locationOption}
+                    style={[
+                      styles.locationOptionItem,
+                      isActive && styles.locationOptionItemActive,
+                    ]}
+                    onPress={() => {
+                      setSelectedLocation(locationOption);
+                      setLocationModalVisible(false);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: isActive }}
+                  >
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 8,
+                      }}
+                    >
+                      <Ionicons
+                        name={
+                          locationOption === "Semua lokasi"
+                            ? "globe-outline"
+                            : "location-outline"
+                        }
+                        size={18}
+                        color={isActive ? colors.primary : colors.muted}
+                      />
+                      <Text
+                        style={[
+                          styles.locationOptionText,
+                          isActive && styles.locationOptionTextActive,
+                        ]}
+                      >
+                        {locationOption}
+                      </Text>
+                    </View>
+                    {isActive ? (
+                      <Ionicons
+                        name="checkmark-circle"
+                        size={20}
+                        color={colors.primary}
+                      />
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
       <Modal
         visible={isCategoryModalVisible}
         transparent
@@ -709,7 +1217,7 @@ export default function Index() {
       <View style={styles.wrapper}>
         {/* Header */}
         <View style={styles.header}>
-          <View>
+          <View style={{ flex: 1, marginRight: 12 }}>
             <Image
               source={require("../../../assets/images/sewakuy-logo.png")}
               style={styles.homeLogo}
@@ -718,11 +1226,24 @@ export default function Index() {
             />
             <Pressable
               style={styles.locationRow}
-              onPress={() => Alert.alert("Lokasi", "Pilih lokasi segera hadir")}
+              onPress={handleLocationPress}
+              disabled={isLocating}
+              accessibilityRole="button"
+              accessibilityLabel={`Lokasi saat ini: ${userLocation}`}
             >
               <Ionicons name="location" size={18} color={colors.primary} />
-              <Text style={styles.locationText}>Jakarta Selatan</Text>
-              <Ionicons name="chevron-down" size={16} color={colors.text} />
+              <Text
+                style={[styles.locationText, { flexShrink: 1 }]}
+                numberOfLines={1}
+                ellipsizeMode="tail"
+              >
+                {userLocation}
+              </Text>
+              {isLocating ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : (
+                <Ionicons name="chevron-down" size={16} color={colors.text} />
+              )}
             </Pressable>
           </View>
           <View style={styles.headerRight}>
@@ -817,12 +1338,23 @@ export default function Index() {
               <Ionicons name="search-outline" size={40} color={colors.muted} />
               <Text style={styles.emptyText}>
                 {selected === "semua"
-                  ? "Barang tidak ditemukan."
+                  ? selectedLocation === "Semua lokasi"
+                    ? "Barang tidak ditemukan."
+                    : `Belum ada produk di wilayah ${selectedLocation}.`
                   : `Belum ada produk untuk kategori ${selectedCategoryLabel}.`}
               </Text>
             </View>
           }
-          renderItem={({ item }) => <ItemCard item={item} />}
+          renderItem={({ item }) => (
+            <ItemCard
+              item={item}
+              calculatedDistanceKm={
+                recommendation === "Terdekat dari Kamu"
+                  ? getItemDistanceKm(item)
+                  : undefined
+              }
+            />
+          )}
         />
       </View>
     </SafeAreaView>
