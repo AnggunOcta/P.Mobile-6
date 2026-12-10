@@ -29,6 +29,7 @@ import { fetchExternalRentalItems } from "../../constants/externalApi";
 import { RentalItem } from "../../constants/types";
 import { colors, styles } from "../../theme/styles";
 import { useAuth } from "../../context/AuthContext";
+import { useProfileMedia } from "../../context/ProfileMediaContext";
 
 // Custom function: judul section yang bisa dipakai ulang
 const renderSectionHeader = (title: string, link?: string) => (
@@ -125,6 +126,7 @@ function matchesCategory(item: RentalItem, category: CategoryFilter): boolean {
 export default function Index() {
   const router = useRouter();
   const { user } = useAuth();
+  const { profilePhotoUri } = useProfileMedia();
   const displayName = user?.user_metadata?.full_name || user?.email?.split("@")[0] || "User";
   const userInitial = displayName.charAt(0).toUpperCase();
   const [selected, setSelected] = useState<CategoryFilter>("semua");
@@ -580,7 +582,14 @@ export default function Index() {
             />
             <Ionicons name="chatbox-outline" size={24} color={colors.text} />
             <Pressable style={styles.avatar} onPress={() => router.push("/(tabs)/profil")}>
-              <Text style={styles.avatarText}>{userInitial}</Text>
+              {profilePhotoUri ? (
+                <Image
+                  source={{ uri: profilePhotoUri }}
+                  style={{ width: 38, height: 38, borderRadius: 19 }}
+                />
+              ) : (
+                <Text style={styles.avatarText}>{userInitial}</Text>
+              )}
             </Pressable>
           </View>
         </View>

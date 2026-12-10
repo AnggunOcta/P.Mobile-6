@@ -1,23 +1,82 @@
-import React from "react";
+import { Ionicons } from "@expo/vector-icons";
+import * as DocumentPicker from "expo-document-picker";
+import * as ImagePicker from "expo-image-picker";
+import { useRouter } from "expo-router";
 import {
-  View,
+  Alert,
+  Image,
+  Platform,
+  ScrollView,
+  StyleSheet,
   Text,
   TouchableOpacity,
-  StyleSheet,
-  SafeAreaView,
-  ScrollView,
-  Alert,
-  Platform,
+  View,
 } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
-import { useRouter } from "expo-router";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { useAuth } from "../../context/AuthContext";
+import { useProfileMedia } from "../../context/ProfileMediaContext";
 import { colors } from "../../theme/styles";
+
+// Fungsi Document Picker tetap tersedia untuk kebutuhan unggah dokumen jaminan
+export async function pickVerificationDocument(): Promise<DocumentPicker.DocumentPickerAsset | null> {
+  const result = await DocumentPicker.getDocumentAsync({
+    copyToCacheDirectory: true,
+  });
+
+  if (!result.canceled && result.assets.length > 0) {
+    return result.assets[0];
+  }
+  return null;
+}
 
 export default function Profil() {
   const { user, signOut } = useAuth();
+  const { profilePhotoUri, setProfilePhotoUri } = useProfileMedia();
   const router = useRouter();
 
+  // Modul 5 (Library di luar modul): Ganti foto profil dari Galeri (expo-image-picker)
+  const handlePickFromGallery = async () => {
+    try {
+      // 1. Minta izin akses galeri (media library) dari sistem operasi
+      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+
+      // 2. Jika izin ditolak (status !== "granted"), tampilkan pesan error & hentikan proses
+      if (status !== "granted") {
+        const msg =
+          "Izin akses galeri ditolak. Aktifkan izin galeri di pengaturan perangkat.";
+        if (Platform.OS === "web") {
+          window.alert(msg);
+        } else {
+          Alert.alert("Izin Ditolak", msg);
+        }
+        return;
+      }
+
+      // 3. Jika izin diberikan, buka galeri perangkat untuk memilih 1 gambar (rasio 1:1)
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ["images"],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.7,
+      });
+
+      // 4. Cek apakah user membatalkan pemilihan (canceled) atau berhasil memilih gambar
+      if (!result.canceled && result.assets.length > 0) {
+        // 5. Ambil URI gambar pertama dari array assets dan simpan ke state global foto profil
+        setProfilePhotoUri(result.assets[0].uri);
+      }
+    } catch (err: any) {
+      // Penanganan error agar aplikasi tidak crash jika galeri gagal dibuka
+      const msg = err?.message || "Gagal membuka galeri perangkat.";
+      if (Platform.OS === "web") {
+        window.alert(msg);
+      } else {
+        Alert.alert("Galeri Error", msg);
+      }
+    }
+  };
+
+  //signout
   const handleSignOut = async () => {
     const doLogout = async () => {
       try {
@@ -29,19 +88,26 @@ export default function Profil() {
     };
 
     if (Platform.OS === "web") {
-      const confirmed = typeof window !== "undefined" ? window.confirm("Apakah Anda yakin ingin keluar dari akun Anda?") : true;
+      const confirmed =
+        typeof window !== "undefined"
+          ? window.confirm("Apakah Anda yakin ingin keluar dari akun Anda?")
+          : true;
       if (confirmed) {
         await doLogout();
       }
     } else {
-      Alert.alert("Konfirmasi Keluar", "Apakah Anda yakin ingin keluar dari akun Anda?", [
-        { text: "Batal", style: "cancel" },
-        {
-          text: "Keluar",
-          style: "destructive",
-          onPress: doLogout,
-        },
-      ]);
+      Alert.alert(
+        "Konfirmasi Keluar",
+        "Apakah Anda yakin ingin keluar dari akun Anda?",
+        [
+          { text: "Batal", style: "cancel" },
+          {
+            text: "Keluar",
+            style: "destructive",
+            onPress: doLogout,
+          },
+        ]
+      );
     }
   };
 
@@ -50,44 +116,77 @@ export default function Profil() {
   const initial = displayName.charAt(0).toUpperCase();
 
   return (
-    <SafeAreaView style={styles.safe}>
+    <SafeAreaView style={styles.safe} edges={["top"]}>
       <ScrollView contentContainerStyle={styles.container}>
-        {/* User Card */}
+        {/* User Card + Ganti Foto Profil (Kamera & Galeri) */}
         <View style={styles.profileCard}>
-          <View style={styles.avatar}>
-            <Text style={styles.avatarText}>{initial}</Text>
+          <View style={styles.avatarWrapper}>
+            {profilePhotoUri ? (
+              <Image
+                source={{ uri: profilePhotoUri }}
+                style={styles.avatarImage}
+              />
+            ) : (
+              <View style={styles.avatar}>
+                <Text style={styles.avatarText}>{initial}</Text>
+              </View>
+            )}
+            <TouchableOpacity
+              style={styles.cameraMiniBadge}
+              onPress={() => router.push("/kamera-profil")}
+              activeOpacity={0.85}
+              accessibilityLabel="Ambil foto profil dengan kamera"
+            >
+              <Ionicons name="camera" size={16} color="#fff" />
+            </TouchableOpacity>
           </View>
+
           <Text style={styles.name}>{displayName}</Text>
           <Text style={styles.email}>{email}</Text>
-        </View>
 
-        {/* Info Session */}
-        <View style={styles.sectionCard}>
-          <Text style={styles.sectionTitle}>Detail Sesi & Keamanan</Text>
+          {/* Tombol Ganti Foto Profil: Kamera (expo-camera) & Galeri (expo-image-picker) */}
+          <View style={styles.photoActionRow}>
+            {/* Navigasi ke layar kamera (src/app/kamera-profil.tsx) */}
+            <TouchableOpacity
+              style={styles.cameraBtn}
+              onPress={() => router.push("/kamera-profil")}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="camera-outline" size={16} color="#fff" />
+              <Text style={styles.cameraBtnText}>Foto Kamera</Text>
+            </TouchableOpacity>
 
-          <View style={styles.row}>
-            <View style={styles.rowLeft}>
-              <Ionicons name="finger-print" size={20} color={colors.primary} />
-              <Text style={styles.rowLabel}>User ID (UUID)</Text>
-            </View>
-            <Text style={styles.rowValue} numberOfLines={1}>
-              {user?.id ? `${user.id.slice(0, 16)}...` : "-"}
-            </Text>
+            {/* Memanggil fungsi pilih foto dari galeri perangkat */}
+            <TouchableOpacity
+              style={styles.galleryBtn}
+              onPress={handlePickFromGallery}
+              activeOpacity={0.8}
+            >
+              <Ionicons
+                name="images-outline"
+                size={16}
+                color={colors.primary}
+              />
+              <Text style={styles.galleryBtnText}>Pilih Galeri</Text>
+            </TouchableOpacity>
           </View>
 
-          <View style={styles.rowDivider} />
-
-          <View style={styles.row}>
-            <View style={styles.rowLeft}>
-              <Ionicons name="lock-closed" size={20} color={colors.primary} />
-              <Text style={styles.rowLabel}>Penyimpanan Token</Text>
-            </View>
-            <Text style={styles.rowValue}>Expo SecureStore</Text>
-          </View>
+          {profilePhotoUri ? (
+            <TouchableOpacity
+              style={styles.removePhotoBtn}
+              onPress={() => setProfilePhotoUri(null)}
+            >
+              <Text style={styles.removePhotoText}>Hapus Foto Profil</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
 
         {/* Action Button: Sign Out */}
-        <TouchableOpacity style={styles.logoutBtn} onPress={handleSignOut} activeOpacity={0.8}>
+        <TouchableOpacity
+          style={styles.logoutBtn}
+          onPress={handleSignOut}
+          activeOpacity={0.8}
+        >
           <Ionicons name="log-out-outline" size={20} color="#b91c1c" />
           <Text style={styles.logoutBtnText}>Keluar dari Akun</Text>
         </TouchableOpacity>
@@ -103,7 +202,7 @@ const styles = StyleSheet.create({
   },
   container: {
     padding: 20,
-    paddingBottom: 100,
+    paddingBottom: 110,
     gap: 16,
     maxWidth: 600,
     width: "100%",
@@ -119,17 +218,40 @@ const styles = StyleSheet.create({
     shadowRadius: 10,
     elevation: 3,
   },
+  avatarWrapper: {
+    position: "relative",
+    marginBottom: 12,
+  },
   avatar: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
+    width: 88,
+    height: 88,
+    borderRadius: 44,
     backgroundColor: "#fde8c4",
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 12,
+  },
+  avatarImage: {
+    width: 88,
+    height: 88,
+    borderRadius: 44,
+    borderWidth: 2.5,
+    borderColor: colors.accent,
+  },
+  cameraMiniBadge: {
+    position: "absolute",
+    right: -2,
+    bottom: -2,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: colors.primary,
+    borderWidth: 2,
+    borderColor: "#fff",
+    alignItems: "center",
+    justifyContent: "center",
   },
   avatarText: {
-    fontSize: 28,
+    fontSize: 32,
     fontWeight: "800",
     color: colors.primary,
   },
@@ -143,48 +265,50 @@ const styles = StyleSheet.create({
     color: colors.muted,
     marginTop: 4,
   },
-  sectionCard: {
-    backgroundColor: colors.card,
-    borderRadius: 18,
-    padding: 18,
-    shadowColor: "#000",
-    shadowOpacity: 0.04,
-    shadowRadius: 8,
-    elevation: 2,
-  },
-  sectionTitle: {
-    fontSize: 14,
-    fontWeight: "700",
-    color: colors.muted,
-    marginBottom: 14,
-    textTransform: "uppercase",
-    letterSpacing: 0.5,
-  },
-  row: {
+  photoActionRow: {
     flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingVertical: 8,
-  },
-  rowLeft: {
-    flexDirection: "row",
-    alignItems: "center",
     gap: 10,
+    marginTop: 16,
+    width: "100%",
   },
-  rowLabel: {
-    fontSize: 14,
-    color: colors.text,
-    fontWeight: "600",
+  cameraBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    backgroundColor: colors.primary,
+    paddingVertical: 10,
+    borderRadius: 12,
   },
-  rowValue: {
+  cameraBtnText: {
+    color: "#fff",
     fontSize: 13,
-    color: colors.muted,
-    maxWidth: 180,
+    fontWeight: "700",
   },
-  rowDivider: {
-    height: 1,
-    backgroundColor: "#f3f4f6",
-    marginVertical: 4,
+  galleryBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    backgroundColor: "#fde8c4",
+    paddingVertical: 10,
+    borderRadius: 12,
+  },
+  galleryBtnText: {
+    color: colors.primary,
+    fontSize: 13,
+    fontWeight: "700",
+  },
+  removePhotoBtn: {
+    marginTop: 10,
+    paddingVertical: 4,
+  },
+  removePhotoText: {
+    fontSize: 12,
+    color: "#b91c1c",
+    fontWeight: "600",
   },
   logoutBtn: {
     flexDirection: "row",

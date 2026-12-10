@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from "react";
 import { Stack, useRouter, useSegments } from "expo-router";
-import { View, Text, Image, ActivityIndicator, StyleSheet } from "react-native";
+import React, { useEffect, useState } from "react";
+import { ActivityIndicator, Image, StyleSheet, Text, View } from "react-native";
 import { AuthProvider, useAuth } from "../context/AuthContext";
-import { RentalProvider } from "../context/RentalContext";
-import { FavoriteProvider } from "../context/FavoriteContext";
 import { CartProvider } from "../context/CartContext";
+import { FavoriteProvider } from "../context/FavoriteContext";
+import { ProfileMediaProvider } from "../context/ProfileMediaContext";
+import { RentalProvider } from "../context/RentalContext";
 
 function SplashScreen() {
   return (
@@ -15,12 +16,16 @@ function SplashScreen() {
           style={layoutStyles.splashLogo}
         />
       </View>
-      <ActivityIndicator size="small" color="#ffffff" style={{ marginTop: 24 }} />
+      <ActivityIndicator
+        size="small"
+        color="#ffffff"
+        style={{ marginTop: 24 }}
+      />
       <Text style={layoutStyles.splashText}>Sewa Mudah, Cepat & Aman</Text>
     </View>
   );
 }
-
+//Route Protection Guards
 function RouteGuard({ children }: { children: React.ReactNode }) {
   const { user, isLoading } = useAuth();
   const segments = useSegments();
@@ -40,7 +45,7 @@ function RouteGuard({ children }: { children: React.ReactNode }) {
     if (isLoading || isSplashVisible) return;
 
     const inAuthGroup = segments[0] === "(auth)";
-
+//melarang yg blm login tdk bisa masuk kehalaman  dan melarang yg sudah login
     if (!user && !inAuthGroup) {
       router.replace("/(auth)/login");
     } else if (user && inAuthGroup) {
@@ -61,13 +66,22 @@ export default function RootLayout() {
       <RentalProvider>
         <FavoriteProvider>
           <CartProvider>
-            <RouteGuard>
-              <Stack screenOptions={{ headerShown: false }}>
-                <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-                <Stack.Screen name="(auth)" options={{ headerShown: false }} />
-                <Stack.Screen name="item/[id]" options={{ headerShown: false }} />
-              </Stack>
-            </RouteGuard>
+            <ProfileMediaProvider>
+              <RouteGuard>
+                <Stack screenOptions={{ headerShown: false }}>
+                  <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+                  <Stack.Screen name="(auth)" options={{ headerShown: false }} />
+                  <Stack.Screen
+                    name="item/[id]"
+                    options={{ headerShown: false }}
+                  />
+                  <Stack.Screen
+                    name="kamera-profil"
+                    options={{ headerShown: false }}
+                  />
+                </Stack>
+              </RouteGuard>
+            </ProfileMediaProvider>
           </CartProvider>
         </FavoriteProvider>
       </RentalProvider>
