@@ -2,10 +2,13 @@ import { Ionicons } from "@expo/vector-icons";
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import { useRouter } from "expo-router";
+import { useState } from "react";
 import {
   Alert,
   Image,
+  Modal,
   Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -34,8 +37,13 @@ export default function Profil() {
   const { profilePhotoUri, setProfilePhotoUri } = useProfileMedia();
   const router = useRouter();
 
-  // Modul 5 (Library di luar modul): Ganti foto profil dari Galeri (expo-image-picker)
-  const handlePickFromGallery = async () => {
+  // State izin akses galeri (muncul saat tombol "Pilih Galeri" diklik)
+  const [hasGalleryAccess, setHasGalleryAccess] = useState(false);
+  const [showGalleryPermissionModal, setShowGalleryPermissionModal] =
+    useState(false);
+
+  // Membuka galeri perangkat (expo-image-picker) setelah izin diberikan
+  const openGalleryPicker = async () => {
     try {
       // 1. Minta izin akses galeri (media library) dari sistem operasi
       const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -51,6 +59,8 @@ export default function Profil() {
         }
         return;
       }
+
+      setHasGalleryAccess(true);
 
       // 3. Jika izin diberikan, buka galeri perangkat untuk memilih 1 gambar (rasio 1:1)
       const result = await ImagePicker.launchImageLibraryAsync({
@@ -74,6 +84,21 @@ export default function Profil() {
         Alert.alert("Galeri Error", msg);
       }
     }
+  };
+
+  // Modul 5 (Library di luar modul): Saat "Pilih Galeri" diklik, cek izin terlebih dahulu
+  const handlePickFromGallery = async () => {
+    if (!hasGalleryAccess) {
+      setShowGalleryPermissionModal(true);
+      return;
+    }
+    await openGalleryPicker();
+  };
+
+  // Handler saat user menekan tombol "Izinkan Galeri" pada modal izin
+  const handleAllowGallery = async () => {
+    setShowGalleryPermissionModal(false);
+    await openGalleryPicker();
   };
 
   //signout
@@ -191,6 +216,39 @@ export default function Profil() {
           <Text style={styles.logoutBtnText}>Keluar dari Akun</Text>
         </TouchableOpacity>
       </ScrollView>
+
+      {/* Modal Permintaan Izin Galeri (muncul saat "Pilih Galeri" diklik) */}
+      <Modal
+        visible={showGalleryPermissionModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowGalleryPermissionModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.permissionCard}>
+            <View style={styles.permissionIconCircle}>
+              <Ionicons name="images-outline" size={34} color={colors.primary} />
+            </View>
+            <Text style={styles.permissionTitle}>Izin Galeri Diperlukan</Text>
+            <Text style={styles.permissionDesc}>
+              Sewakuy membutuhkan akses galeri agar kamu bisa memilih foto profil dari perangkat.
+            </Text>
+            <Pressable
+              style={styles.permissionPrimaryBtn}
+              onPress={handleAllowGallery}
+            >
+              <Ionicons name="shield-checkmark-outline" size={18} color="#fff" />
+              <Text style={styles.permissionPrimaryBtnText}>Izinkan Galeri</Text>
+            </Pressable>
+            <Pressable
+              style={styles.permissionSecondaryBtn}
+              onPress={() => setShowGalleryPermissionModal(false)}
+            >
+              <Text style={styles.permissionSecondaryBtnText}>Batal</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -324,5 +382,71 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: "700",
     color: "#b91c1c",
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0, 0, 0, 0.5)",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 24,
+  },
+  permissionCard: {
+    backgroundColor: colors.card,
+    borderRadius: 24,
+    padding: 24,
+    width: "100%",
+    maxWidth: 380,
+    alignItems: "center",
+    shadowColor: "#000",
+    shadowOpacity: 0.15,
+    shadowRadius: 16,
+    elevation: 8,
+  },
+  permissionIconCircle: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    backgroundColor: "#fde8c4",
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: 14,
+  },
+  permissionTitle: {
+    fontSize: 18,
+    fontWeight: "800",
+    color: colors.text,
+  },
+  permissionDesc: {
+    fontSize: 14,
+    color: colors.muted,
+    textAlign: "center",
+    marginTop: 8,
+    marginBottom: 20,
+    lineHeight: 20,
+  },
+  permissionPrimaryBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    backgroundColor: colors.primary,
+    borderRadius: 14,
+    paddingVertical: 13,
+    paddingHorizontal: 20,
+    width: "100%",
+  },
+  permissionPrimaryBtnText: {
+    color: "#fff",
+    fontSize: 15,
+    fontWeight: "700",
+  },
+  permissionSecondaryBtn: {
+    marginTop: 10,
+    paddingVertical: 8,
+  },
+  permissionSecondaryBtnText: {
+    color: colors.muted,
+    fontSize: 14,
+    fontWeight: "600",
   },
 });

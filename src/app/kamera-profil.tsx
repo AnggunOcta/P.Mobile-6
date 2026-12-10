@@ -41,7 +41,6 @@ export default function KameraProfilScreen() {
   const [isCapturing, setIsCapturing] = useState(false);
   const cameraRef = useRef<CameraView>(null);
 
-  // 2.2 FUNCTION SECTION
   const handleGoBack = () => {
     if (router.canGoBack()) {
       router.back();
@@ -50,12 +49,10 @@ export default function KameraProfilScreen() {
     }
   };
 
-  // Ganti antara kamera depan ("front") dan kamera belakang ("back")
   const toggleCameraFacing = () => {
     setFacing((current) => (current === "back" ? "front" : "back"));
   };
 
-  // Ambil foto dari CameraView menggunakan ref
   const handleTakePicture = async () => {
     if (!cameraRef.current || isCapturing) return;
 
