@@ -9,7 +9,13 @@ import { fetchExternalRentalItem } from "../../constants/externalApi";
 import type { CategoryId, RentalItem } from "../../constants/types";
 import { createRentalOrder, useRentals } from "../../context/RentalContext";
 import { useFavorites } from "../../context/FavoriteContext";
+import { useNotifications } from "../../context/NotificationContext";
 import { useCart } from "../../context/CartContext";
+import {
+  formatRentalDate,
+  requestNotificationPermission,
+  sendRentalSuccessNotification,
+} from "../../lib/notifications";
 import { colors, styles } from "../../theme/styles";
 
 const categoryIds: CategoryId[] = ["elektronik", "fashion", "outdoor", "aksesoris", "acara"];
@@ -62,6 +68,7 @@ export default function ItemDetail() {
   const router = useRouter();
   const { addOrder } = useRentals();
   const { isFavorite, toggleFavorite } = useFavorites();
+  const { addRentalNotification } = useNotifications();
   const { addToCart } = useCart();
   
   // Modul 2: useLocalSearchParams untuk mengambil parameter URL aktif
@@ -197,9 +204,33 @@ export default function ItemDetail() {
     }
   };
 
-  const handleConfirmRent = () => {
+  const handleConfirmRent = async () => {
     if (!item) return;
-    addOrder(createRentalOrder(item, category?.name ?? "Kategori lainnya", rentalDays));
+    const categoryName = category?.name ?? "Kategori lainnya";
+    const isSaved = await addOrder(
+      createRentalOrder(item, categoryName, rentalDays)
+    );
+
+    if (isSaved) {
+      const rentalDate = formatRentalDate();
+      addRentalNotification({
+        itemName: item.name,
+        categoryName,
+        rentalDate,
+        status: "Berhasil Disewa",
+      });
+
+      const granted = await requestNotificationPermission();
+      if (granted) {
+        await sendRentalSuccessNotification({
+          itemName: item.name,
+          categoryName,
+          rentalDate,
+          status: "Berhasil Disewa",
+        });
+      }
+    }
+
     if (Platform.OS === "web") {
       alert(`${item.name} berhasil disewa dan masuk ke Pesanan!`);
       router.replace("/(tabs)/sewa-saya");

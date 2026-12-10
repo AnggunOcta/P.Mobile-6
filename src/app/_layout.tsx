@@ -4,6 +4,7 @@ import { ActivityIndicator, Image, StyleSheet, Text, View } from "react-native";
 import { AuthProvider, useAuth } from "../context/AuthContext";
 import { CartProvider } from "../context/CartContext";
 import { FavoriteProvider } from "../context/FavoriteContext";
+import { NotificationProvider } from "../context/NotificationContext";
 import { ProfileMediaProvider } from "../context/ProfileMediaContext";
 import { RentalProvider } from "../context/RentalContext";
 
@@ -67,20 +68,22 @@ export default function RootLayout() {
         <FavoriteProvider>
           <CartProvider>
             <ProfileMediaProvider>
-              <RouteGuard>
-                <Stack screenOptions={{ headerShown: false }}>
-                  <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-                  <Stack.Screen name="(auth)" options={{ headerShown: false }} />
-                  <Stack.Screen
-                    name="item/[id]"
-                    options={{ headerShown: false }}
-                  />
-                  <Stack.Screen
-                    name="kamera-profil"
-                    options={{ headerShown: false }}
-                  />
-                </Stack>
-              </RouteGuard>
+              <NotificationProvider>
+                <RouteGuard>
+                  <Stack screenOptions={{ headerShown: false }}>
+                    <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+                    <Stack.Screen name="(auth)" options={{ headerShown: false }} />
+                    <Stack.Screen
+                      name="item/[id]"
+                      options={{ headerShown: false }}
+                    />
+                    <Stack.Screen
+                      name="kamera-profil"
+                      options={{ headerShown: false }}
+                    />
+                  </Stack>
+                </RouteGuard>
+              </NotificationProvider>
             </ProfileMediaProvider>
           </CartProvider>
         </FavoriteProvider>

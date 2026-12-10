@@ -28,7 +28,7 @@ type NewRentalOrder = Omit<RentalOrder, "id" | "confirmedAt">;
 type RentalContextValue = {
   orders: RentalOrder[];
   isLoading: boolean;
-  addOrder: (order: NewRentalOrder) => Promise<void>;
+  addOrder: (order: NewRentalOrder) => Promise<boolean>;
   refreshOrders: () => Promise<void>;
 };
 
@@ -83,7 +83,7 @@ export function RentalProvider({ children }: React.PropsWithChildren) {
 
   // Tambah pesanan sewa ke Supabase dengan Optimistic UI
   const addOrder = useCallback(
-    async (order: NewRentalOrder) => {
+    async (order: NewRentalOrder): Promise<boolean> => {
       const tempId = `temp-${Date.now()}`;
       const optimisticOrder: RentalOrder = {
         ...order,
@@ -94,7 +94,7 @@ export function RentalProvider({ children }: React.PropsWithChildren) {
       // Optimistic update
       setOrders((prev) => [optimisticOrder, ...prev]);
 
-      if (!user) return;
+      if (!user) return false;
 
       try {
         const { data, error } = await supabase
@@ -117,6 +117,7 @@ export function RentalProvider({ children }: React.PropsWithChildren) {
 
         if (error) {
           console.warn("Gagal menyimpan rental ke Supabase:", error.message);
+          return false;
         } else if (data) {
           // Ganti tempId dengan id dari database
           setOrders((prev) =>
@@ -130,9 +131,12 @@ export function RentalProvider({ children }: React.PropsWithChildren) {
                 : o
             )
           );
+          return true;
         }
+        return false;
       } catch (err: any) {
         console.warn("Kesalahan insert rental:", err.message);
+        return false;
       }
     },
     [user]

@@ -29,6 +29,7 @@ import { fetchExternalRentalItems } from "../../constants/externalApi";
 import { RentalItem } from "../../constants/types";
 import { colors, styles } from "../../theme/styles";
 import { useAuth } from "../../context/AuthContext";
+import { useNotifications } from "../../context/NotificationContext";
 import { useProfileMedia } from "../../context/ProfileMediaContext";
 
 // Custom function: judul section yang bisa dipakai ulang
@@ -127,10 +128,13 @@ export default function Index() {
   const router = useRouter();
   const { user } = useAuth();
   const { profilePhotoUri } = useProfileMedia();
+  const { notifications, unreadCount, markAllAsRead } = useNotifications();
   const displayName = user?.user_metadata?.full_name || user?.email?.split("@")[0] || "User";
   const userInitial = displayName.charAt(0).toUpperCase();
   const [selected, setSelected] = useState<CategoryFilter>("semua");
   const [isCategoryModalVisible, setCategoryModalVisible] = useState(false);
+  const [isNotificationModalVisible, setNotificationModalVisible] =
+    useState(false);
   const [query, setQuery] = useState<string>("");
   const [selectedLocation, setSelectedLocation] =
     useState<LocationFilter>("Semua lokasi");
@@ -219,6 +223,15 @@ export default function Index() {
 
     return result;
   }, [browseItems, selected, query, selectedLocation, recommendation]);
+  const handleOpenNotifications = () => {
+    setNotificationModalVisible(true);
+    markAllAsRead();
+  };
+
+  const handleCloseNotifications = () => {
+    setNotificationModalVisible(false);
+  };
+
   const selectedCategoryLabel =
     selected === "semua"
       ? "Semua Produk"
@@ -406,26 +419,6 @@ export default function Index() {
         </Pressable>
       </View>
 
-      {/* Jaminan */}
-      <View style={styles.guarantee}>
-        <View style={styles.guaranteeIcon}>
-          <Ionicons name="shield-checkmark" size={22} color={colors.primary} />
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.guaranteeTitle}>
-            Jaminan Sewakuy Proteksi 100%
-          </Text>
-          <Text style={styles.guaranteeDesc}>
-            Semua barang terlindungi deposit aman & verifikasi KTP.
-          </Text>
-        </View>
-        <Ionicons
-          name="information-circle-outline"
-          size={20}
-          color={colors.muted}
-        />
-      </View>
-
       {/* Judul list */}
       {renderSectionHeader(selectedCategoryLabel, `${filtered.length} produk`)}
     </View>
@@ -555,6 +548,164 @@ export default function Index() {
           </View>
         </View>
       </Modal>
+      <Modal
+        visible={isNotificationModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={handleCloseNotifications}
+      >
+        <View style={styles.categoryModalRoot}>
+          <Pressable
+            style={styles.categoryModalBackdrop}
+            onPress={handleCloseNotifications}
+            accessibilityRole="button"
+            accessibilityLabel="Tutup daftar notifikasi"
+          />
+          <View style={styles.categoryModalSheet}>
+            <View style={styles.categoryModalHeader}>
+              <View style={styles.categoryModalHeading}>
+                <Text style={styles.categoryModalTitle}>Notifikasi</Text>
+                <Text style={styles.categoryModalSubtitle}>
+                  {notifications.length === 0
+                    ? "Belum ada riwayat notifikasi penyewaan"
+                    : `${notifications.length} riwayat notifikasi penyewaan`}
+                </Text>
+              </View>
+              <Pressable
+                style={styles.categoryModalClose}
+                onPress={handleCloseNotifications}
+                accessibilityRole="button"
+                accessibilityLabel="Tutup"
+              >
+                <Ionicons name="close" size={22} color={colors.text} />
+              </Pressable>
+            </View>
+
+            <FlatList
+              data={notifications}
+              keyExtractor={(item) => item.id}
+              style={{ maxHeight: 380 }}
+              showsVerticalScrollIndicator={false}
+              ListEmptyComponent={
+                <View style={[styles.empty, { paddingVertical: 28 }]}>
+                  <Ionicons
+                    name="notifications-off-outline"
+                    size={40}
+                    color={colors.muted}
+                  />
+                  <Text style={[styles.nearName, { marginTop: 10 }]}>
+                    Belum ada notifikasi
+                  </Text>
+                  <Text style={styles.emptyText}>
+                    Notifikasi akan muncul di sini setelah kamu berhasil menyewa
+                    barang.
+                  </Text>
+                </View>
+              }
+              renderItem={({ item: notif }) => (
+                <Pressable
+                  onPress={() => {
+                    handleCloseNotifications();
+                    router.push("/(tabs)/sewa-saya");
+                  }}
+                  style={{
+                    backgroundColor: colors.bg,
+                    borderRadius: 18,
+                    padding: 14,
+                    marginBottom: 10,
+                    borderWidth: 1,
+                    borderColor: "#e5e7eb",
+                  }}
+                >
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                    }}
+                  >
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 8,
+                        flex: 1,
+                      }}
+                    >
+                      <Ionicons
+                        name="checkmark-circle"
+                        size={18}
+                        color="#16a34a"
+                      />
+                      <Text
+                        style={[styles.nearName, { flex: 1, marginTop: 0 }]}
+                        numberOfLines={1}
+                      >
+                        {notif.title}
+                      </Text>
+                    </View>
+                    <View
+                      style={[
+                        styles.badge,
+                        {
+                          marginTop: 0,
+                          backgroundColor: "#dcfce7",
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.badgeText,
+                          { color: "#166534" },
+                        ]}
+                      >
+                        {notif.status}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <Text
+                    style={[
+                      styles.nearCategory,
+                      { marginTop: 8 },
+                    ]}
+                  >
+                    {notif.categoryName.toUpperCase()}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.nearName,
+                      { marginTop: 2 },
+                    ]}
+                  >
+                    {notif.itemName}
+                  </Text>
+
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      marginTop: 10,
+                      paddingTop: 8,
+                      borderTopWidth: 1,
+                      borderTopColor: "#e5e7eb",
+                    }}
+                  >
+                    <Text style={styles.cardMetaText}>
+                      Tanggal Sewa: {notif.rentalDate}
+                    </Text>
+                    <Text style={[styles.sectionLink, { fontSize: 12 }]}>
+                      Lihat Pesanan ›
+                    </Text>
+                  </View>
+                </Pressable>
+              )}
+            />
+          </View>
+        </View>
+      </Modal>
       <View style={styles.wrapper}>
         {/* Header */}
         <View style={styles.header}>
@@ -575,11 +726,45 @@ export default function Index() {
             </Pressable>
           </View>
           <View style={styles.headerRight}>
-            <Ionicons
-              name="notifications-outline"
-              size={24}
-              color={colors.text}
-            />
+            <Pressable
+              onPress={handleOpenNotifications}
+              accessibilityRole="button"
+              accessibilityLabel="Notifikasi"
+              hitSlop={8}
+              style={{ position: "relative" }}
+            >
+              <Ionicons
+                name="notifications-outline"
+                size={24}
+                color={colors.text}
+              />
+              {unreadCount > 0 ? (
+                <View
+                  style={{
+                    position: "absolute",
+                    top: -4,
+                    right: -5,
+                    minWidth: 16,
+                    height: 16,
+                    borderRadius: 8,
+                    backgroundColor: "#ef4444",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    paddingHorizontal: 3,
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: "#fff",
+                      fontSize: 10,
+                      fontWeight: "800",
+                    }}
+                  >
+                    {unreadCount > 9 ? "9+" : unreadCount}
+                  </Text>
+                </View>
+              ) : null}
+            </Pressable>
             <Ionicons name="chatbox-outline" size={24} color={colors.text} />
             <Pressable style={styles.avatar} onPress={() => router.push("/(tabs)/profil")}>
               {profilePhotoUri ? (

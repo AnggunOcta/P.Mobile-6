@@ -12,23 +12,66 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { useCart, CartItem } from "../../context/CartContext";
+import { useNotifications } from "../../context/NotificationContext";
 import { useRentals, createRentalOrder } from "../../context/RentalContext";
 import { formatRupiah } from "../../constants/data";
+import {
+  formatRentalDate,
+  requestNotificationPermission,
+  sendRentalSuccessNotification,
+} from "../../lib/notifications";
 import { colors, styles } from "../../theme/styles";
 
 export default function Keranjang() {
   const { cartItems, removeFromCart, clearCart } = useCart();
+  const { addRentalNotification } = useNotifications();
   const { addOrder } = useRentals();
   const router = useRouter();
 
-  const handleCheckoutItem = (cartItem: CartItem) => {
-    addOrder(
+  const notifyCheckoutSuccess = async (
+    itemsToRecord: Array<{ itemName: string; categoryName: string }>,
+    summaryItemName: string,
+    summaryCategoryName: string
+  ) => {
+    const rentalDate = formatRentalDate();
+
+    itemsToRecord.forEach(({ itemName, categoryName }) => {
+      addRentalNotification({
+        itemName,
+        categoryName,
+        rentalDate,
+        status: "Berhasil Disewa",
+      });
+    });
+
+    const granted = await requestNotificationPermission();
+    if (!granted) return;
+
+    await sendRentalSuccessNotification({
+      itemName: summaryItemName,
+      categoryName: summaryCategoryName,
+      rentalDate,
+      status: "Berhasil Disewa",
+    });
+  };
+
+  const handleCheckoutItem = async (cartItem: CartItem) => {
+    const isSaved = await addOrder(
       createRentalOrder(
         cartItem.item,
         cartItem.categoryName,
         cartItem.durationDays
       )
     );
+
+    if (isSaved) {
+      await notifyCheckoutSuccess(
+        [{ itemName: cartItem.item.name, categoryName: cartItem.categoryName }],
+        cartItem.item.name,
+        cartItem.categoryName
+      );
+    }
+
     removeFromCart(cartItem.id);
 
     if (Platform.OS === "web") {
@@ -49,16 +92,35 @@ export default function Keranjang() {
     }
   };
 
-  const handleCheckoutAll = () => {
-    cartItems.forEach((cartItem) => {
-      addOrder(
-        createRentalOrder(
-          cartItem.item,
-          cartItem.categoryName,
-          cartItem.durationDays
+  const handleCheckoutAll = async () => {
+    const results = await Promise.all(
+      cartItems.map((cartItem) =>
+        addOrder(
+          createRentalOrder(
+            cartItem.item,
+            cartItem.categoryName,
+            cartItem.durationDays
+          )
         )
+      )
+    );
+
+    const savedItems = cartItems.filter((_, index) => results[index]);
+    if (savedItems.length > 0) {
+      const itemNames = savedItems.map((c) => c.item.name).join(", ");
+      const categoryNames = Array.from(
+        new Set(savedItems.map((c) => c.categoryName))
+      ).join(", ");
+      await notifyCheckoutSuccess(
+        savedItems.map((c) => ({
+          itemName: c.item.name,
+          categoryName: c.categoryName,
+        })),
+        itemNames,
+        categoryNames
       );
-    });
+    }
+
     clearCart();
 
     if (Platform.OS === "web") {
