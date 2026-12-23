@@ -1,15 +1,23 @@
+import type { Href } from "expo-router";
 import Constants from "expo-constants";
 import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 
 const ANDROID_RENTAL_CHANNEL_ID = "default";
+const DEFAULT_NOTIFICATION_ROUTE: Href = "/(tabs)";
+
+export type NotificationRouter = {
+  push: (href: Href) => void;
+};
 
 export type RentalSuccessNotificationParams = {
   itemName: string;
   categoryName: string;
   rentalDate: string;
   status?: string;
+  screen?: string;
+  itemId?: string;
 };
 
 export type RentalReminderNotificationParams = {
@@ -132,6 +140,14 @@ export async function sendRentalSuccessNotification(
         title: content.title,
         body: content.body,
         sound: "default",
+        data: {
+          screen: params.screen ?? "/(tabs)/sewa-saya",
+          itemName: params.itemName,
+          categoryName: params.categoryName,
+          rentalDate: params.rentalDate,
+          status: params.status ?? "Berhasil Disewa",
+          ...(params.itemId ? { itemId: params.itemId } : {}),
+        },
       },
       trigger: null,
     });
@@ -280,5 +296,96 @@ export async function registerForPushNotificationsAsync(): Promise<PushTokenRegi
           ? error.message
           : "Gagal mengambil ExponentPushToken dari layanan Expo.",
     };
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function normalizeRouteParams(
+  data: Record<string, unknown>
+): Record<string, string> {
+  const normalized: Record<string, string> = {};
+
+  if (isPlainRecord(data.params)) {
+    for (const [key, value] of Object.entries(data.params)) {
+      if (
+        typeof value === "string" ||
+        typeof value === "number" ||
+        typeof value === "boolean"
+      ) {
+        normalized[key] = String(value);
+      }
+    }
+  }
+
+  if (!normalized.id) {
+    const fallbackId = data.id ?? data.itemId;
+    if (typeof fallbackId === "string" || typeof fallbackId === "number") {
+      normalized.id = String(fallbackId);
+    }
+  }
+  if (
+    !normalized.days &&
+    (typeof data.days === "string" || typeof data.days === "number")
+  ) {
+    normalized.days = String(data.days);
+  }
+  if (!normalized.orderId && typeof data.orderId === "string") {
+    normalized.orderId = data.orderId;
+  }
+
+  return normalized;
+}
+
+/**
+ * Modul 6 (Bagian 4.2):
+ * Membaca payload `data` notifikasi (`screen` beserta `params` bila ada)
+ * lalu mengarahkan pengguna via `router.push(...)` dengan fallback aman ke "/(tabs)".
+ */
+export function routeFromNotificationResponse(
+  response: Notifications.NotificationResponse | null | undefined,
+  router: NotificationRouter
+): Href {
+  const rawData = response?.notification?.request?.content?.data;
+  const data = isPlainRecord(rawData) ? rawData : {};
+  const rawScreen = typeof data.screen === "string" ? data.screen.trim() : "";
+
+  if (!rawScreen) {
+    router.push(DEFAULT_NOTIFICATION_ROUTE);
+    return DEFAULT_NOTIFICATION_ROUTE;
+  }
+
+  const normalizedScreen = rawScreen.startsWith("/")
+    ? rawScreen
+    : `/${rawScreen}`;
+  const routeParams = normalizeRouteParams(data);
+
+  if (normalizedScreen === "/item/[id]" && !routeParams.id) {
+    router.push(DEFAULT_NOTIFICATION_ROUTE);
+    return DEFAULT_NOTIFICATION_ROUTE;
+  }
+
+  try {
+    if (Object.keys(routeParams).length > 0) {
+      const target = {
+        pathname: normalizedScreen,
+        params: routeParams,
+      } as Href;
+      router.push(target);
+      return target;
+    }
+
+    const target = normalizedScreen as Href;
+    router.push(target);
+    return target;
+  } catch (error) {
+    console.warn(
+      "Gagal mengarahkan rute dari notifikasi, kembali ke beranda:",
+      error
+    );
+    router.push(DEFAULT_NOTIFICATION_ROUTE);
+    return DEFAULT_NOTIFICATION_ROUTE;
   }
 }

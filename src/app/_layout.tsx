@@ -1,12 +1,21 @@
+import * as Notifications from "expo-notifications";
 import { Stack, useRouter, useSegments } from "expo-router";
-import React, { useEffect, useState } from "react";
-import { ActivityIndicator, Image, StyleSheet, Text, View } from "react-native";
+import React, { useEffect, useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  Image,
+  Platform,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import { AuthProvider, useAuth } from "../context/AuthContext";
 import { CartProvider } from "../context/CartContext";
 import { FavoriteProvider } from "../context/FavoriteContext";
 import { NotificationProvider } from "../context/NotificationContext";
 import { ProfileMediaProvider } from "../context/ProfileMediaContext";
 import { RentalProvider } from "../context/RentalContext";
+import { routeFromNotificationResponse } from "../lib/notifications";
 
 function SplashScreen() {
   return (
@@ -53,6 +62,97 @@ function RouteGuard({ children }: { children: React.ReactNode }) {
       router.replace("/(tabs)");
     }
   }, [user, isLoading, isSplashVisible, segments]);
+
+  const isReadyForNotificationRouting =
+    !isLoading && !isSplashVisible && Boolean(user);
+  const isReadyRef = useRef(isReadyForNotificationRouting);
+  const routerRef = useRef(router);
+
+  useEffect(() => {
+    isReadyRef.current = isReadyForNotificationRouting;
+    routerRef.current = router;
+  }, [isReadyForNotificationRouting, router]);
+
+  const handledResponseKeysRef = useRef<Set<string>>(new Set());
+  const pendingResponseRef = useRef<Notifications.NotificationResponse | null>(
+    null
+  );
+  const hasCheckedColdStartRef = useRef(false);
+
+  // Modul 6 (Bagian 4.1 & 4.2): Listener Foreground dan Background/Tap + cleanup .remove()
+  useEffect(() => {
+    if (Platform.OS === "web") return;
+
+    const handleNotificationResponse = (
+      response: Notifications.NotificationResponse
+    ) => {
+      const responseKey = `${response.notification.request.identifier}:${response.actionIdentifier}`;
+      if (handledResponseKeysRef.current.has(responseKey)) return;
+
+      if (!isReadyRef.current) {
+        pendingResponseRef.current = response;
+        return;
+      }
+
+      handledResponseKeysRef.current.add(responseKey);
+      routeFromNotificationResponse(response, routerRef.current);
+    };
+
+    const receivedSubscription =
+      Notifications.addNotificationReceivedListener((notification) => {
+        console.log(
+          "Notifikasi diterima di foreground:",
+          notification.request.content
+        );
+      });
+
+    const responseSubscription =
+      Notifications.addNotificationResponseReceivedListener((response) => {
+        handleNotificationResponse(response);
+      });
+
+    return () => {
+      receivedSubscription.remove();
+      responseSubscription.remove();
+    };
+  }, []);
+
+  // Modul 6 (Bagian 4.1 & 4.2): Penanganan Cold-Start saat aplikasi dibuka dari notifikasi
+  useEffect(() => {
+    if (Platform.OS === "web" || !isReadyForNotificationRouting) return;
+
+    if (pendingResponseRef.current) {
+      const pending = pendingResponseRef.current;
+      pendingResponseRef.current = null;
+      const pendingKey = `${pending.notification.request.identifier}:${pending.actionIdentifier}`;
+      if (!handledResponseKeysRef.current.has(pendingKey)) {
+        handledResponseKeysRef.current.add(pendingKey);
+        routeFromNotificationResponse(pending, routerRef.current);
+      }
+    }
+
+    if (hasCheckedColdStartRef.current) return;
+    hasCheckedColdStartRef.current = true;
+
+    let isMounted = true;
+    Notifications.getLastNotificationResponseAsync()
+      .then((response) => {
+        if (!isMounted || !response) return;
+
+        const responseKey = `${response.notification.request.identifier}:${response.actionIdentifier}`;
+        if (handledResponseKeysRef.current.has(responseKey)) return;
+
+        handledResponseKeysRef.current.add(responseKey);
+        routeFromNotificationResponse(response, routerRef.current);
+      })
+      .catch((error) => {
+        console.warn("Gagal memeriksa notifikasi cold-start:", error);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [isReadyForNotificationRouting]);
 
   if (isLoading || isSplashVisible) {
     return <SplashScreen />;
