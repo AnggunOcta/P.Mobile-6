@@ -206,6 +206,30 @@ export default function Profil() {
           ) : null}
         </View>
 
+        {/* Modul 6: Menu Navigasi ke Layar Token Push Notifikasi (src/app/push.tsx) */}
+        <TouchableOpacity
+          style={styles.pushMenuBtn}
+          onPress={() => router.push("/push")}
+          activeOpacity={0.8}
+        >
+          <View style={styles.pushMenuLeft}>
+            <View style={styles.pushMenuIconBox}>
+              <Ionicons
+                name="notifications-outline"
+                size={20}
+                color={colors.primary}
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.pushMenuTitle}>Token Push Notifikasi</Text>
+              <Text style={styles.pushMenuSub}>
+                Daftar ExponentPushToken & uji push jarak jauh
+              </Text>
+            </View>
+          </View>
+          <Ionicons name="chevron-forward" size={20} color={colors.muted} />
+        </TouchableOpacity>
+
         {/* Action Button: Sign Out */}
         <TouchableOpacity
           style={styles.logoutBtn}
@@ -367,6 +391,42 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: "#b91c1c",
     fontWeight: "600",
+  },
+  pushMenuBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: colors.card,
+    borderRadius: 16,
+    padding: 16,
+    shadowColor: "#000",
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    elevation: 2,
+  },
+  pushMenuLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    flex: 1,
+  },
+  pushMenuIconBox: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: "#fde8c4",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  pushMenuTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: colors.text,
+  },
+  pushMenuSub: {
+    fontSize: 12,
+    color: colors.muted,
+    marginTop: 2,
   },
   logoutBtn: {
     flexDirection: "row",

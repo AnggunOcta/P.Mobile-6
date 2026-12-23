@@ -115,10 +115,7 @@ export function calculateHaversineDistanceKm(
 
   const a =
     Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(lat1) *
-      Math.cos(lat2) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
 
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   return EARTH_RADIUS_KM * c;
@@ -183,6 +180,7 @@ export async function fetchCurrentUserLocation(options?: {
   const shouldRequestPermission = options?.requestPermission ?? false;
 
   try {
+    //Cek izin lokasi yang sudah ada
     let permission = await Location.getForegroundPermissionsAsync();
 
     if (permission.status !== "granted") {
@@ -206,17 +204,18 @@ export async function fetchCurrentUserLocation(options?: {
         };
       }
     }
-
+    //Cek apakah layanan lokasi GPS aktif (untuk Android/iOS)
     if (Platform.OS !== "web") {
       const servicesEnabled = await Location.hasServicesEnabledAsync();
       if (!servicesEnabled) {
         return {
           status: "unavailable",
-          message: "GPS perangkat tidak aktif. Aktifkan layanan lokasi lalu coba lagi.",
+          message:
+            "GPS perangkat tidak aktif. Aktifkan layanan lokasi lalu coba lagi.",
         };
       }
     }
-
+    //Mengambil koordinat lokasi pengguna
     const position = await Location.getCurrentPositionAsync({
       accuracy: Location.Accuracy.Balanced,
     });
@@ -227,6 +226,7 @@ export async function fetchCurrentUserLocation(options?: {
     };
 
     try {
+      // Reverse geocoding untuk mendapatkan nama wilayah dari koordinat
       const geocodedAddresses = await Location.reverseGeocodeAsync(coords);
       const readableLocation = formatLocationAddress(geocodedAddresses[0]);
       if (!readableLocation) {

@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "921213000702",
+    "project_id": "sewakuy-8aaca",
+    "storage_bucket": "sewakuy-8aaca.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:921213000702:android:ff7115c533f31ba16b3eaf",
+        "android_client_info": {
+          "package_name": "com.sewakuy.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDeLiqiAvyTgIOgSi0EZ-xxpWxUbpeYyMg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

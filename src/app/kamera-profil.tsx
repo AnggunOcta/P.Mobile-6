@@ -15,7 +15,7 @@ TABLE OF CONTENTS (MODUL 5 - CAMERA ACCESS)
 import { Ionicons } from "@expo/vector-icons";
 import { CameraType, CameraView, useCameraPermissions } from "expo-camera";
 import { useRouter } from "expo-router";
-import React, { useRef, useState } from "react";
+import { useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -77,15 +77,12 @@ export default function KameraProfilScreen() {
     }
   };
 
-  // Simpan hasil foto ke profil lalu kembali ke halaman Profil
   const handleSavePhoto = () => {
     if (!capturedUri) return;
     setProfilePhotoUri(capturedUri);
     handleGoBack();
   };
 
-  // 2.3 CONDITIONAL RENDERING
-  // Kondisi 1: Status permission kamera masih dimuat
   if (!permission) {
     return (
       <SafeAreaView style={styles.centerContainer}>

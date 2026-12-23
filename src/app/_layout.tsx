@@ -81,6 +81,11 @@ export default function RootLayout() {
                       name="kamera-profil"
                       options={{ headerShown: false }}
                     />
+                    {/* Modul 6: Layar Pendaftaran & Pengujian Token Push */}
+                    <Stack.Screen
+                      name="push"
+                      options={{ headerShown: false }}
+                    />
                   </Stack>
                 </RouteGuard>
               </NotificationProvider>

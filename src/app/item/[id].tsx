@@ -7,10 +7,10 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { formatDistance, formatRupiah, getCategory, items } from "../../constants/data";
 import { fetchExternalRentalItem } from "../../constants/externalApi";
 import type { CategoryId, RentalItem } from "../../constants/types";
-import { createRentalOrder, useRentals } from "../../context/RentalContext";
+import { useCart } from "../../context/CartContext";
 import { useFavorites } from "../../context/FavoriteContext";
 import { useNotifications } from "../../context/NotificationContext";
-import { useCart } from "../../context/CartContext";
+import { createRentalOrder, useRentals } from "../../context/RentalContext";
 import {
   formatRentalDate,
   requestNotificationPermission,
@@ -44,7 +44,7 @@ function isRentalItem(value: unknown): value is RentalItem {
   ) {
     return false;
   }
-
+  //mahasiswa-device.
   return (
     (!("distanceKm" in value) || value.distanceKm === undefined || typeof value.distanceKm === "number") &&
     (!("area" in value) || value.area === undefined || typeof value.area === "string") &&
@@ -70,7 +70,7 @@ export default function ItemDetail() {
   const { isFavorite, toggleFavorite } = useFavorites();
   const { addRentalNotification } = useNotifications();
   const { addToCart } = useCart();
-  
+
   // Modul 2: useLocalSearchParams untuk mengambil parameter URL aktif
   const { id, days, item: itemParam } = useLocalSearchParams<{
     id: string;
@@ -100,10 +100,10 @@ export default function ItemDetail() {
   const externalItemError = matchingPassedItem || localItem
     ? null
     : hasValidExternalProductId
-    ? matchingExternalRequest?.error
-    : isExternalApiRoute
-      ? "ID produk dari External API tidak valid."
-      : null;
+      ? matchingExternalRequest?.error
+      : isExternalApiRoute
+        ? "ID produk dari External API tidak valid."
+        : null;
   const externalItemLoading =
     !matchingPassedItem &&
     !localItem &&
