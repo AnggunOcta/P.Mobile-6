@@ -10,6 +10,13 @@ export type RentalSuccessNotificationParams = {
   status?: string;
 };
 
+export type RentalReminderNotificationParams = {
+  orderId: string;
+  itemName: string;
+  durationDays: number;
+  delaySeconds?: number;
+};
+
 // Konfigurasikan handler agar banner & suara tetap tampil saat aplikasi di foreground.
 if (Platform.OS !== "web") {
   Notifications.setNotificationHandler({
@@ -40,40 +47,73 @@ export function buildRentalSuccessNotificationContent(
   };
 }
 
-export async function requestNotificationPermission(): Promise<boolean> {
+export type NotificationPermissionResult = {
+  granted: boolean;
+  canAskAgain: boolean;
+  reason?: "web" | "denied" | "error";
+  errorMessage?: string;
+};
+
+export async function requestNotificationPermissionDetailed(): Promise<NotificationPermissionResult> {
   if (Platform.OS === "web") {
-    return false;
+    return { granted: false, canAskAgain: false, reason: "web" };
   }
 
   try {
+    const existing = await Notifications.getPermissionsAsync();
+    let finalPermission = existing;
+
+    const isAlreadyGranted =
+      existing.granted || existing.status === "granted";
+
+    if (!isAlreadyGranted) {
+      finalPermission = await Notifications.requestPermissionsAsync();
+    }
+
+    const isGranted =
+      finalPermission.granted || finalPermission.status === "granted";
+
+    if (!isGranted) {
+      return {
+        granted: false,
+        canAskAgain: finalPermission.canAskAgain ?? true,
+        reason: "denied",
+      };
+    }
+
     if (Platform.OS === "android") {
-      await Notifications.setNotificationChannelAsync(
-        ANDROID_RENTAL_CHANNEL_ID,
-        {
-          name: "Konfirmasi Sewa",
-          // eslint-disable-next-line import/namespace
-          importance: Notifications.AndroidImportance.MAX,
-          vibrationPattern: [0, 250, 250, 250],
-          lightColor: "#1e3a8a",
-          sound: "default",
-        }
-      );
+      try {
+        await Notifications.setNotificationChannelAsync(
+          ANDROID_RENTAL_CHANNEL_ID,
+          {
+            name: "Konfirmasi Sewa",
+            // eslint-disable-next-line import/namespace
+            importance: Notifications.AndroidImportance.MAX,
+            vibrationPattern: [0, 250, 250, 250],
+            lightColor: "#1e3a8a",
+            sound: "default",
+          }
+        );
+      } catch (channelError) {
+        console.warn("Gagal menyiapkan channel notifikasi Android:", channelError);
+      }
     }
 
-    const { status: existingStatus } =
-      await Notifications.getPermissionsAsync();
-    let finalStatus = existingStatus;
-
-    if (existingStatus !== Notifications.PermissionStatus.GRANTED) {
-      const { status } = await Notifications.requestPermissionsAsync();
-      finalStatus = status;
-    }
-
-    return finalStatus === Notifications.PermissionStatus.GRANTED;
+    return { granted: true, canAskAgain: true };
   } catch (error) {
     console.warn("Gagal meminta izin notifikasi:", error);
-    return false;
+    return {
+      granted: false,
+      canAskAgain: true,
+      reason: "error",
+      errorMessage: error instanceof Error ? error.message : String(error),
+    };
   }
+}
+
+export async function requestNotificationPermission(): Promise<boolean> {
+  const result = await requestNotificationPermissionDetailed();
+  return result.granted;
 }
 
 export async function sendRentalSuccessNotification(
@@ -97,5 +137,72 @@ export async function sendRentalSuccessNotification(
   } catch (error) {
     console.warn("Gagal mengirim notifikasi lokal:", error);
     return null;
+  }
+}
+
+export async function scheduleRentalReturnReminder(
+  params: RentalReminderNotificationParams
+): Promise<string | null> {
+  if (Platform.OS === "web") {
+    return null;
+  }
+
+  try {
+    const seconds = Math.max(1, Math.round(params.delaySeconds ?? 10));
+
+    return await Notifications.scheduleNotificationAsync({
+      content: {
+        title: "Pengingat Pengembalian Sewa ⏰",
+        body: `Jangan lupa cek jadwal pengembalian ${params.itemName} (durasi sewa ${params.durationDays} hari).`,
+        sound: "default",
+        data: {
+          screen: "/(tabs)/sewa-saya",
+          orderId: params.orderId,
+          itemName: params.itemName,
+        },
+      },
+      trigger: {
+        type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+        seconds,
+        repeats: false,
+        ...(Platform.OS === "android"
+          ? { channelId: ANDROID_RENTAL_CHANNEL_ID }
+          : {}),
+      },
+    });
+  } catch (error) {
+    console.warn("Gagal menjadwalkan pengingat sewa:", error);
+    return null;
+  }
+}
+
+export async function cancelScheduledRentalReminder(
+  notificationId: string
+): Promise<boolean> {
+  if (Platform.OS === "web" || !notificationId.trim()) {
+    return false;
+  }
+
+  try {
+    await Notifications.cancelScheduledNotificationAsync(notificationId);
+    return true;
+  } catch (error) {
+    console.warn("Gagal membatalkan pengingat sewa:", error);
+    return false;
+  }
+}
+
+export async function clearAllScheduledReminders(): Promise<boolean> {
+  if (Platform.OS === "web") {
+    return false;
+  }
+
+  try {
+    await Notifications.cancelAllScheduledNotificationsAsync();
+    await Notifications.dismissAllNotificationsAsync();
+    return true;
+  } catch (error) {
+    console.warn("Gagal menghapus seluruh pengingat:", error);
+    return false;
   }
 }

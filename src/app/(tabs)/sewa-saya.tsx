@@ -1,13 +1,152 @@
 import { Ionicons } from "@expo/vector-icons";
-import React from "react";
-import { FlatList, Image, RefreshControl, Text, View } from "react-native";
+import React, { useState } from "react";
+import {
+  Alert,
+  FlatList,
+  Image,
+  Linking,
+  Platform,
+  Pressable,
+  RefreshControl,
+  Text,
+  View,
+} from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useRentals } from "../../context/RentalContext";
+import { useRentals, type RentalOrder } from "../../context/RentalContext";
 import { formatRupiah } from "../../constants/data";
+import {
+  cancelScheduledRentalReminder,
+  clearAllScheduledReminders,
+  requestNotificationPermissionDetailed,
+  scheduleRentalReturnReminder,
+} from "../../lib/notifications";
 import { colors, styles } from "../../theme/styles";
+
+const REMINDER_DELAY_SECONDS = 10;
 
 export default function SewaSaya() {
   const { orders, isLoading, refreshOrders } = useRentals();
+  const [reminderIdsByOrder, setReminderIdsByOrder] = useState<
+    Record<string, string>
+  >({});
+
+  const activeReminderCount = Object.keys(reminderIdsByOrder).length;
+
+  const showFeedback = (title: string, message: string) => {
+    if (Platform.OS === "web") {
+      if (typeof window !== "undefined" && typeof window.alert === "function") {
+        window.alert(`${title}\n${message}`);
+      }
+    } else {
+      Alert.alert(title, message);
+    }
+  };
+
+  const handleScheduleReminder = async (order: RentalOrder) => {
+    if (Platform.OS === "web") {
+      showFeedback(
+        "Tidak Didukung di Web",
+        "Notifikasi terjadwal hanya tersedia pada perangkat Android dan iOS."
+      );
+      return;
+    }
+
+    const permission = await requestNotificationPermissionDetailed();
+    if (!permission.granted) {
+      if (permission.reason === "error") {
+        showFeedback(
+          "Gagal Memeriksa Izin Notifikasi",
+          permission.errorMessage ??
+            "Terjadi kesalahan saat memeriksa izin notifikasi."
+        );
+        return;
+      }
+
+      Alert.alert(
+        "Izin Notifikasi Ditolak",
+        permission.canAskAgain
+          ? "Aktifkan izin notifikasi agar pengingat pengembalian sewa dapat dijadwalkan."
+          : "Izin notifikasi sedang nonaktif di pengaturan perangkat. Buka Pengaturan lalu aktifkan Pemberitahuan untuk aplikasi ini.",
+        [
+          {
+            text: "Buka Pengaturan",
+            onPress: () => {
+              void Linking.openSettings();
+            },
+          },
+          { text: "Tutup", style: "cancel" },
+        ]
+      );
+      return;
+    }
+
+    const notificationId = await scheduleRentalReturnReminder({
+      orderId: order.id,
+      itemName: order.name,
+      durationDays: order.durationDays,
+      delaySeconds: REMINDER_DELAY_SECONDS,
+    });
+
+    if (!notificationId) {
+      showFeedback(
+        "Gagal Menjadwalkan",
+        "Pengingat tidak dapat dijadwalkan saat ini. Coba lagi nanti."
+      );
+      return;
+    }
+
+    setReminderIdsByOrder((prev) => ({
+      ...prev,
+      [order.id]: notificationId,
+    }));
+
+    showFeedback(
+      "Pengingat Dijadwalkan",
+      `Pengingat untuk ${order.name} akan muncul dalam ${REMINDER_DELAY_SECONDS} detik.`
+    );
+  };
+
+  const handleCancelReminder = async (order: RentalOrder) => {
+    const notificationId = reminderIdsByOrder[order.id];
+    if (!notificationId) return;
+
+    const cancelled = await cancelScheduledRentalReminder(notificationId);
+    if (!cancelled) {
+      showFeedback(
+        "Gagal Membatalkan",
+        "Pengingat tidak dapat dibatalkan saat ini."
+      );
+      return;
+    }
+
+    setReminderIdsByOrder((prev) => {
+      const next = { ...prev };
+      delete next[order.id];
+      return next;
+    });
+
+    showFeedback(
+      "Pengingat Dibatalkan",
+      `Pengingat terjadwal untuk ${order.name} telah dibatalkan.`
+    );
+  };
+
+  const handleClearAllReminders = async () => {
+    const cleared = await clearAllScheduledReminders();
+    if (!cleared) {
+      showFeedback(
+        "Gagal Menghapus",
+        "Seluruh pengingat tidak dapat dihapus saat ini."
+      );
+      return;
+    }
+
+    setReminderIdsByOrder({});
+    showFeedback(
+      "Semua Pengingat Dihapus",
+      "Seluruh notifikasi terjadwal dan notifikasi aktif telah dibersihkan."
+    );
+  };
 
   return (
     <SafeAreaView style={styles.safe} edges={["top"]}>
@@ -25,10 +164,52 @@ export default function SewaSaya() {
         }
         ListHeaderComponent={
           <View style={styles.rentalListHeader}>
-            <Text style={styles.greeting}>Sewa Saya</Text>
-            <Text style={styles.subGreeting}>
-              {orders.length === 1 ? "1 pesanan terkonfirmasi" : `${orders.length} pesanan terkonfirmasi`}
-            </Text>
+            <View
+              style={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 8,
+              }}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={styles.greeting}>Sewa Saya</Text>
+                <Text style={styles.subGreeting}>
+                  {orders.length === 1
+                    ? "1 pesanan terkonfirmasi"
+                    : `${orders.length} pesanan terkonfirmasi`}
+                </Text>
+              </View>
+              {activeReminderCount > 0 ? (
+                <Pressable
+                  onPress={() => {
+                    void handleClearAllReminders();
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Hapus semua pengingat terjadwal"
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
+                    backgroundColor: "#fee2e2",
+                    paddingHorizontal: 10,
+                    paddingVertical: 7,
+                    borderRadius: 12,
+                  }}
+                >
+                  <Ionicons name="trash-outline" size={14} color="#b91c1c" />
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: "700",
+                      color: "#b91c1c",
+                    }}
+                  >
+                    Hapus Semua
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
           </View>
         }
         ListEmptyComponent={
@@ -38,29 +219,99 @@ export default function SewaSaya() {
             <Text style={styles.emptyText}>Pesanan yang dikonfirmasi di Supabase akan tampil di sini.</Text>
           </View>
         }
-        renderItem={({ item: order }) => (
-          <View style={styles.rentalOrderCard}>
-            <Image
-              source={{
-                uri: order.imageUrl ?? `https://picsum.photos/seed/${order.imageSeed}/400/300`,
-              }}
-              style={styles.rentalOrderImage}
-            />
-            <View style={styles.rentalOrderDetails}>
-              <Text style={styles.nearCategory}>{order.categoryName.toUpperCase()}</Text>
-              <Text style={styles.nearName} numberOfLines={2}>
-                {order.name}
-              </Text>
-              <Text style={styles.nearSub}>
-                {formatRupiah(order.pricePerDay)} /hari × {order.durationDays} hari
-              </Text>
-              <View style={styles.rentalOrderTotal}>
-                <Text style={styles.cardMetaText}>Total estimasi</Text>
-                <Text style={styles.price}>{formatRupiah(order.totalPrice)}</Text>
+        renderItem={({ item: order }) => {
+          const hasReminder = Boolean(reminderIdsByOrder[order.id]);
+          return (
+            <View style={styles.rentalOrderCard}>
+              <Image
+                source={{
+                  uri: order.imageUrl ?? `https://picsum.photos/seed/${order.imageSeed}/400/300`,
+                }}
+                style={styles.rentalOrderImage}
+              />
+              <View style={styles.rentalOrderDetails}>
+                <Text style={styles.nearCategory}>{order.categoryName.toUpperCase()}</Text>
+                <Text style={styles.nearName} numberOfLines={2}>
+                  {order.name}
+                </Text>
+                <Text style={styles.nearSub}>
+                  {formatRupiah(order.pricePerDay)} /hari × {order.durationDays} hari
+                </Text>
+                <View style={styles.rentalOrderTotal}>
+                  <Text style={styles.cardMetaText}>Total estimasi</Text>
+                  <Text style={styles.price}>{formatRupiah(order.totalPrice)}</Text>
+                </View>
+                <View style={{ flexDirection: "row", marginTop: 8 }}>
+                  {hasReminder ? (
+                    <Pressable
+                      onPress={() => {
+                        void handleCancelReminder(order);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Batalkan pengingat ${order.name}`}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 5,
+                        backgroundColor: "#fee2e2",
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        borderRadius: 10,
+                      }}
+                    >
+                      <Ionicons
+                        name="notifications-off-outline"
+                        size={14}
+                        color="#b91c1c"
+                      />
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: "700",
+                          color: "#b91c1c",
+                        }}
+                      >
+                        Batalkan Pengingat
+                      </Text>
+                    </Pressable>
+                  ) : (
+                    <Pressable
+                      onPress={() => {
+                        void handleScheduleReminder(order);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Atur pengingat ${order.name}`}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 5,
+                        backgroundColor: "#fef3c7",
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        borderRadius: 10,
+                      }}
+                    >
+                      <Ionicons
+                        name="alarm-outline"
+                        size={14}
+                        color={colors.primary}
+                      />
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: "700",
+                          color: colors.primary,
+                        }}
+                      >
+                        Ingatkan ({REMINDER_DELAY_SECONDS} dtk)
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
               </View>
             </View>
-          </View>
-        )}
+          );
+        }}
       />
     </SafeAreaView>
   );
