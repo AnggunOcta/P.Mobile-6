@@ -1,6 +1,33 @@
 import * as Location from "expo-location";
-import { Platform } from "react-native";
+import { Linking, Platform } from "react-native";
 import type { RentalItem } from "../constants/types";
+
+export async function openLocationInMaps(params: {
+  latitude?: number;
+  longitude?: number;
+  address?: string | null;
+}): Promise<boolean> {
+  const hasCoords =
+    typeof params.latitude === "number" &&
+    typeof params.longitude === "number" &&
+    Number.isFinite(params.latitude) &&
+    Number.isFinite(params.longitude);
+
+  const query = hasCoords
+    ? `${params.latitude},${params.longitude}`
+    : (params.address?.trim() || "Malang, Jawa Timur");
+
+  const encoded = encodeURIComponent(query);
+  const url = `https://www.google.com/maps/search/?api=1&query=${encoded}`;
+
+  try {
+    await Linking.openURL(url);
+    return true;
+  } catch (error) {
+    console.warn("Gagal membuka Google Maps:", error);
+    return false;
+  }
+}
 
 export interface Coordinates {
   latitude: number;

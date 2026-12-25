@@ -13,6 +13,7 @@ import { AuthProvider, useAuth } from "../context/AuthContext";
 import { CartProvider } from "../context/CartContext";
 import { FavoriteProvider } from "../context/FavoriteContext";
 import { NotificationProvider } from "../context/NotificationContext";
+import { PlatformProvider } from "../context/PlatformContext";
 import { ProfileMediaProvider } from "../context/ProfileMediaContext";
 import { RentalProvider } from "../context/RentalContext";
 import { routeFromNotificationResponse } from "../lib/notifications";
@@ -37,7 +38,7 @@ function SplashScreen() {
 }
 //Route Protection Guards
 function RouteGuard({ children }: { children: React.ReactNode }) {
-  const { user, isLoading } = useAuth();
+  const { user, isAdmin, isLoading } = useAuth();
   const segments = useSegments();
   const router = useRouter();
   const [isSplashVisible, setIsSplashVisible] = useState(true);
@@ -54,14 +55,28 @@ function RouteGuard({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (isLoading || isSplashVisible) return;
 
-    const inAuthGroup = segments[0] === "(auth)";
-//melarang yg blm login tdk bisa masuk kehalaman  dan melarang yg sudah login
-    if (!user && !inAuthGroup) {
+    const segmentList: string[] = [...segments];
+    const firstSegment = segmentList[0];
+    const secondSegment = segmentList[1];
+    const inAuthGroup = firstSegment === "(auth)";
+    const isPublicCatalog =
+      (firstSegment === "(tabs)" &&
+        (!secondSegment ||
+          secondSegment === "index" ||
+          secondSegment === "explore")) ||
+      firstSegment === "item";
+    const isAdminRoute =
+      firstSegment === "admin-panel" ||
+      (firstSegment === "(tabs)" && secondSegment === "admin");
+
+    if (!user && !inAuthGroup && !isPublicCatalog) {
       router.replace("/(auth)/login");
     } else if (user && inAuthGroup) {
       router.replace("/(tabs)");
+    } else if (user && isAdminRoute && !isAdmin) {
+      router.replace("/(tabs)");
     }
-  }, [user, isLoading, isSplashVisible, segments]);
+  }, [user, isAdmin, isLoading, isSplashVisible, segments, router]);
 
   const isReadyForNotificationRouting =
     !isLoading && !isSplashVisible && Boolean(user);
@@ -98,22 +113,30 @@ function RouteGuard({ children }: { children: React.ReactNode }) {
       routeFromNotificationResponse(response, routerRef.current);
     };
 
-    const receivedSubscription =
-      Notifications.addNotificationReceivedListener((notification) => {
-        console.log(
-          "Notifikasi diterima di foreground:",
-          notification.request.content
-        );
-      });
+    let receivedSubscription: Notifications.EventSubscription | null = null;
+    let responseSubscription: Notifications.EventSubscription | null = null;
 
-    const responseSubscription =
-      Notifications.addNotificationResponseReceivedListener((response) => {
-        handleNotificationResponse(response);
-      });
+    try {
+      receivedSubscription = Notifications.addNotificationReceivedListener(
+        (notification) => {
+          console.log(
+            "Notifikasi diterima di foreground:",
+            notification.request.content
+          );
+        }
+      );
+
+      responseSubscription =
+        Notifications.addNotificationResponseReceivedListener((response) => {
+          handleNotificationResponse(response);
+        });
+    } catch (error) {
+      console.warn("Listener notifikasi tidak tersedia:", error);
+    }
 
     return () => {
-      receivedSubscription.remove();
-      responseSubscription.remove();
+      receivedSubscription?.remove();
+      responseSubscription?.remove();
     };
   }, []);
 
@@ -169,25 +192,43 @@ export default function RootLayout() {
           <CartProvider>
             <ProfileMediaProvider>
               <NotificationProvider>
-                <RouteGuard>
-                  <Stack screenOptions={{ headerShown: false }}>
-                    <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-                    <Stack.Screen name="(auth)" options={{ headerShown: false }} />
-                    <Stack.Screen
-                      name="item/[id]"
-                      options={{ headerShown: false }}
-                    />
-                    <Stack.Screen
-                      name="kamera-profil"
-                      options={{ headerShown: false }}
-                    />
-                    {/* Modul 6: Layar Pendaftaran & Pengujian Token Push */}
-                    <Stack.Screen
-                      name="push"
-                      options={{ headerShown: false }}
-                    />
-                  </Stack>
-                </RouteGuard>
+                <PlatformProvider>
+                  <RouteGuard>
+                    <Stack screenOptions={{ headerShown: false }}>
+                      <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+                      <Stack.Screen name="(auth)" options={{ headerShown: false }} />
+                      <Stack.Screen
+                        name="item/[id]"
+                        options={{ headerShown: false }}
+                      />
+                      <Stack.Screen
+                        name="kamera-profil"
+                        options={{ headerShown: false }}
+                      />
+                      {/* Modul 6: Layar Pendaftaran & Pengujian Token Push */}
+                      <Stack.Screen
+                        name="push"
+                        options={{ headerShown: false }}
+                      />
+                      <Stack.Screen
+                        name="notifikasi-keranjang"
+                        options={{ headerShown: false }}
+                      />
+                      <Stack.Screen
+                        name="admin-panel"
+                        options={{ headerShown: false }}
+                      />
+                      <Stack.Screen
+                        name="chat/[itemId]"
+                        options={{ headerShown: false }}
+                      />
+                      <Stack.Screen
+                        name="receipt/[orderId]"
+                        options={{ headerShown: false }}
+                      />
+                    </Stack>
+                  </RouteGuard>
+                </PlatformProvider>
               </NotificationProvider>
             </ProfileMediaProvider>
           </CartProvider>

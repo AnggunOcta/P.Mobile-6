@@ -1,7 +1,8 @@
-import type { Href } from "expo-router";
 import Constants from "expo-constants";
 import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
+import { AndroidImportance } from "expo-notifications";
+import type { Href } from "expo-router";
 import { Platform } from "react-native";
 
 const ANDROID_RENTAL_CHANNEL_ID = "default";
@@ -48,7 +49,7 @@ export function formatRentalDate(date: Date = new Date()): string {
 }
 
 export function buildRentalSuccessNotificationContent(
-  params: RentalSuccessNotificationParams
+  params: RentalSuccessNotificationParams,
 ): { title: string; body: string } {
   const statusText = params.status ?? "Berhasil Disewa";
   return {
@@ -73,8 +74,7 @@ export async function requestNotificationPermissionDetailed(): Promise<Notificat
     const existing = await Notifications.getPermissionsAsync();
     let finalPermission = existing;
 
-    const isAlreadyGranted =
-      existing.granted || existing.status === "granted";
+    const isAlreadyGranted = existing.granted || existing.status === "granted";
 
     if (!isAlreadyGranted) {
       finalPermission = await Notifications.requestPermissionsAsync();
@@ -101,10 +101,13 @@ export async function requestNotificationPermissionDetailed(): Promise<Notificat
             importance: Notifications.AndroidImportance.MAX,
             vibrationPattern: [0, 250, 250, 250],
             lightColor: "#1e3a8a",
-          }
+          },
         );
       } catch (channelError) {
-        console.warn("Gagal menyiapkan channel notifikasi Android:", channelError);
+        console.warn(
+          "Gagal menyiapkan channel notifikasi Android:",
+          channelError,
+        );
       }
     }
 
@@ -124,9 +127,9 @@ export async function requestNotificationPermission(): Promise<boolean> {
   const result = await requestNotificationPermissionDetailed();
   return result.granted;
 }
-
+//lokal notification
 export async function sendRentalSuccessNotification(
-  params: RentalSuccessNotificationParams
+  params: RentalSuccessNotificationParams,
 ): Promise<string | null> {
   if (Platform.OS === "web") {
     return null;
@@ -158,7 +161,7 @@ export async function sendRentalSuccessNotification(
 }
 
 export async function scheduleRentalReturnReminder(
-  params: RentalReminderNotificationParams
+  params: RentalReminderNotificationParams,
 ): Promise<string | null> {
   if (Platform.OS === "web") {
     return null;
@@ -194,7 +197,7 @@ export async function scheduleRentalReturnReminder(
 }
 
 export async function cancelScheduledRentalReminder(
-  notificationId: string
+  notificationId: string,
 ): Promise<boolean> {
   if (Platform.OS === "web" || !notificationId.trim()) {
     return false;
@@ -226,7 +229,12 @@ export async function clearAllScheduledReminders(): Promise<boolean> {
 
 export type PushTokenRegistrationResult = {
   token: string | null;
-  status: "granted" | "unsupported_web" | "not_physical_device" | "denied" | "error";
+  status:
+    | "granted"
+    | "unsupported_web"
+    | "not_physical_device"
+    | "denied"
+    | "error";
   message: string;
 };
 
@@ -275,7 +283,7 @@ export async function registerForPushNotificationsAsync(): Promise<PushTokenRegi
       Constants?.easConfig?.projectId;
 
     const pushTokenData = await Notifications.getExpoPushTokenAsync(
-      projectId ? { projectId } : undefined
+      projectId ? { projectId } : undefined,
     );
 
     const token = pushTokenData.data;
@@ -304,7 +312,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function normalizeRouteParams(
-  data: Record<string, unknown>
+  data: Record<string, unknown>,
 ): Record<string, string> {
   const normalized: Record<string, string> = {};
 
@@ -346,7 +354,7 @@ function normalizeRouteParams(
  */
 export function routeFromNotificationResponse(
   response: Notifications.NotificationResponse | null | undefined,
-  router: NotificationRouter
+  router: NotificationRouter,
 ): Href {
   const rawData = response?.notification?.request?.content?.data;
   const data = isPlainRecord(rawData) ? rawData : {};
@@ -383,9 +391,58 @@ export function routeFromNotificationResponse(
   } catch (error) {
     console.warn(
       "Gagal mengarahkan rute dari notifikasi, kembali ke beranda:",
-      error
+      error,
     );
     router.push(DEFAULT_NOTIFICATION_ROUTE);
     return DEFAULT_NOTIFICATION_ROUTE;
+  }
+}
+
+export const CART_CHANNEL_ID = "cart-pending-alert";
+export const CART_NOTIF_ID = "sewakuy-cart-pending-alert";
+
+export async function syncCartConditionNotification(
+  itemCount: number,
+  totalPriceText: string,
+  firstItemName?: string,
+): Promise<void> {
+  if (Platform.OS === "web") return;
+
+  try {
+    if (itemCount <= 0) {
+      await Notifications.dismissNotificationAsync(CART_NOTIF_ID).catch(
+        () => {},
+      );
+      return;
+    }
+
+    const granted = await requestNotificationPermission();
+    if (!granted) return;
+
+    if (Platform.OS === "android") {
+      await Notifications.setNotificationChannelAsync(CART_CHANNEL_ID, {
+        name: "Pengingat Keranjang Sewa",
+        importance: AndroidImportance.HIGH,
+      });
+    }
+
+    const preview =
+      itemCount === 1
+        ? (firstItemName ?? "1 barang")
+        : `${firstItemName ?? "Barang"} (+${itemCount - 1} lainnya)`;
+
+    await Notifications.scheduleNotificationAsync({
+      identifier: CART_NOTIF_ID,
+      content: {
+        title: "Keranjang Belum Checkout",
+        body: `${itemCount} barang (${preview}) - ${totalPriceText}. Ketuk untuk lanjut sewa.`,
+        sound: "default",
+        data: { screen: "/(tabs)/keranjang" },
+      },
+      trigger:
+        Platform.OS === "android" ? { channelId: CART_CHANNEL_ID } : null,
+    });
+  } catch (error) {
+    console.warn("Gagal sinkronisasi notifikasi keranjang:", error);
   }
 }

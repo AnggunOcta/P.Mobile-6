@@ -61,3 +61,15 @@ export interface ExternalProduct {
 export interface ExternalProductsResponse {
   products: ExternalProduct[];
 }
+
+export type UserRole = "user" | "admin";
+
+export interface UserProfile {
+  id: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  is_blocked: boolean;
+  warning_count: number;
+  last_warning_reason?: string;
+}

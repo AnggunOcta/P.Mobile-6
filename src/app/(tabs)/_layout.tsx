@@ -2,8 +2,10 @@ import React from "react";
 import { Ionicons } from "@expo/vector-icons";
 import { Tabs } from "expo-router";
 import { Platform } from "react-native";
+import { useAuth } from "../../context/AuthContext";
 
 export default function TabLayout() {
+  const { isAdmin } = useAuth();
   const activeColor = "#2e7d32"; // Warna hijau sesuai gambar
   const inactiveColor = "#8e8e93"; // Warna abu-abu saat tidak aktif
 
@@ -97,6 +99,20 @@ export default function TabLayout() {
           tabBarIcon: ({ focused }) => (
             <Ionicons
               name={focused ? "person" : "person-outline"}
+              size={23}
+              color={focused ? activeColor : inactiveColor}
+            />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="admin"
+        options={{
+          title: "Admin",
+          href: isAdmin ? undefined : null,
+          tabBarIcon: ({ focused }) => (
+            <Ionicons
+              name={focused ? "shield-checkmark" : "shield-checkmark-outline"}
               size={23}
               color={focused ? activeColor : inactiveColor}
             />

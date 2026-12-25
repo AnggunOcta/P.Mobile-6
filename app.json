@@ -22,7 +22,9 @@
       },
       "permissions": [
         "android.permission.ACCESS_COARSE_LOCATION",
-        "android.permission.ACCESS_FINE_LOCATION"
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.CAMERA",
+        "android.permission.POST_NOTIFICATIONS"
       ]
     },
     "web": {
@@ -35,6 +37,18 @@
       "expo-status-bar",
       "expo-font",
       "expo-notifications",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Sewakuy membutuhkan akses kamera untuk mengambil foto profil Anda."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Sewakuy membutuhkan akses galeri untuk memilih foto profil Anda."
+        }
+      ],
       [
         "expo-location",
         {

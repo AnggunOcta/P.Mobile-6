@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
-import { Platform } from "react-native";
 import type { RentalItem } from "../constants/types";
+import { loadPersistentJson, savePersistentJson } from "../lib/storage";
 
 interface FavoriteContextType {
   favorites: RentalItem[];
@@ -10,34 +10,26 @@ interface FavoriteContextType {
 
 const FavoriteContext = createContext<FavoriteContextType | null>(null);
 
-const STORAGE_KEY = "@sewakuy_favorites";
+const STORAGE_KEY = "sewakuy_favorites";
 
 export function FavoriteProvider({ children }: { children: React.ReactNode }) {
   const [favorites, setFavorites] = useState<RentalItem[]>([]);
 
-  // Muat data favorit dari penyimpanan
   useEffect(() => {
-    try {
-      if (Platform.OS === "web" && typeof localStorage !== "undefined") {
-        const stored = localStorage.getItem(STORAGE_KEY);
-        if (stored) {
-          setFavorites(JSON.parse(stored));
-        }
+    let active = true;
+    loadPersistentJson<RentalItem[]>(STORAGE_KEY, []).then((stored) => {
+      if (active && Array.isArray(stored)) {
+        setFavorites(stored);
       }
-    } catch (e) {
-      console.warn("Gagal memuat favorites:", e);
-    }
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const saveFavorites = (items: RentalItem[]) => {
     setFavorites(items);
-    try {
-      if (Platform.OS === "web" && typeof localStorage !== "undefined") {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
-      }
-    } catch (e) {
-      console.warn("Gagal menyimpan favorites:", e);
-    }
+    void savePersistentJson(STORAGE_KEY, items);
   };
 
   const isFavorite = (itemId: string) => {

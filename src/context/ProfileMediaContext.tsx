@@ -1,6 +1,10 @@
 import type * as DocumentPicker from "expo-document-picker";
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { Platform } from "react-native";
+import {
+  loadPersistentJson,
+  removePersistentItem,
+  savePersistentJson,
+} from "../lib/storage";
 import { useAuth } from "./AuthContext";
 
 interface ProfileMediaContextType {
@@ -20,37 +24,30 @@ export function ProfileMediaProvider({ children }: { children: React.ReactNode }
   >({});
 
   const userKey = user?.id ?? "guest";
-  const webPhotoStorageKey = `@sewakuy_profile_photo_${userKey}`;
+  const photoStorageKey = `sewakuy_profile_photo_${userKey}`;
 
-  // Pulihkan foto profil di web jika tersedia
   useEffect(() => {
-    if (Platform.OS !== "web" || typeof localStorage === "undefined") return;
-    try {
-      const savedUri = localStorage.getItem(webPhotoStorageKey);
-      if (savedUri) {
+    let active = true;
+    loadPersistentJson<string | null>(photoStorageKey, null).then((savedUri) => {
+      if (active && savedUri) {
         setPhotoByUser((prev) => ({ ...prev, [userKey]: savedUri }));
       }
-    } catch {
-      // Abaikan jika storage web tidak tersedia
-    }
-  }, [userKey, webPhotoStorageKey]);
+    });
+    return () => {
+      active = false;
+    };
+  }, [userKey, photoStorageKey]);
 
   const setProfilePhotoUri = useCallback(
     (uri: string | null) => {
       setPhotoByUser((prev) => ({ ...prev, [userKey]: uri }));
-      if (Platform.OS === "web" && typeof localStorage !== "undefined") {
-        try {
-          if (uri) {
-            localStorage.setItem(webPhotoStorageKey, uri);
-          } else {
-            localStorage.removeItem(webPhotoStorageKey);
-          }
-        } catch {
-          // Abaikan jika ukuran URI melebihi kuota storage web
-        }
+      if (uri) {
+        void savePersistentJson(photoStorageKey, uri);
+      } else {
+        void removePersistentItem(photoStorageKey);
       }
     },
-    [userKey, webPhotoStorageKey]
+    [userKey, photoStorageKey]
   );
 
   const setVerificationDoc = useCallback(

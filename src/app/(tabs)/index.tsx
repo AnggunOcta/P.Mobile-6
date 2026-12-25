@@ -1,6 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import * as Location from "expo-location";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -10,6 +10,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   Text,
   TextInput,
@@ -34,6 +35,7 @@ import { RentalItem } from "../../constants/types";
 import { colors, styles } from "../../theme/styles";
 import { useAuth } from "../../context/AuthContext";
 import { useNotifications } from "../../context/NotificationContext";
+import { usePlatform } from "../../context/PlatformContext";
 import { useProfileMedia } from "../../context/ProfileMediaContext";
 import {
   calculateHaversineDistanceKm,
@@ -143,6 +145,17 @@ export default function Index() {
   const { user } = useAuth();
   const { profilePhotoUri } = useProfileMedia();
   const { notifications, unreadCount, markAllAsRead } = useNotifications();
+  const {
+    approvedListingRentalItems,
+    isRefreshingListings,
+    refreshListings,
+  } = usePlatform();
+
+  useFocusEffect(
+    useCallback(() => {
+      void refreshListings();
+    }, [refreshListings])
+  );
   const displayName = user?.user_metadata?.full_name || user?.email?.split("@")[0] || "User";
   const userInitial = displayName.charAt(0).toUpperCase();
   const [selected, setSelected] = useState<CategoryFilter>("semua");
@@ -358,11 +371,16 @@ export default function Index() {
 
   const browseItems = useMemo(() => {
     const uniqueItems = new Map<string, RentalItem>();
-    [...catalogItems, ...items, ...categoryFallbackItems].forEach((item) => {
+    [
+      ...approvedListingRentalItems,
+      ...catalogItems,
+      ...items,
+      ...categoryFallbackItems,
+    ].forEach((item) => {
       uniqueItems.set(item.id, item);
     });
     return [...uniqueItems.values()];
-  }, [catalogItems]);
+  }, [approvedListingRentalItems, catalogItems]);
 
   useEffect(() => {
     if (!userCoords) return;
@@ -618,7 +636,7 @@ export default function Index() {
         </View>
         <Pressable
           style={styles.filterBtn}
-          onPress={() => Alert.alert("Filter", "Fitur filter segera hadir")}
+          onPress={() => setSortModalVisible(true)}
         >
           <Ionicons name="options-outline" size={22} color={colors.text} />
         </Pressable>
@@ -817,7 +835,7 @@ export default function Index() {
         </View>
         <Pressable
           style={styles.ctaBtn}
-          onPress={() => Alert.alert("Mulai Sewakan", "Fitur segera hadir")}
+          onPress={() => router.push(user ? "/(tabs)/profil" : "/(auth)/login")}
         >
           <Text style={styles.ctaBtnText}>Mulai Sewakan</Text>
         </Pressable>
@@ -1286,15 +1304,41 @@ export default function Index() {
                 </View>
               ) : null}
             </Pressable>
-            <Ionicons name="chatbox-outline" size={24} color={colors.text} />
-            <Pressable style={styles.avatar} onPress={() => router.push("/(tabs)/profil")}>
+            <Pressable
+              onPress={() =>
+                router.push(
+                  user
+                    ? {
+                        pathname: "/chat/[itemId]",
+                        params: {
+                          itemId: "general",
+                          itemName: "Pesan Sewakuy",
+                        },
+                      }
+                    : "/(auth)/login"
+                )
+              }
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Buka Chat"
+            >
+              <Ionicons name="chatbox-outline" size={24} color={colors.text} />
+            </Pressable>
+            <Pressable
+              style={styles.avatar}
+              onPress={() =>
+                router.push(user ? "/(tabs)/profil" : "/(auth)/login")
+              }
+            >
               {profilePhotoUri ? (
                 <Image
                   source={{ uri: profilePhotoUri }}
                   style={{ width: 38, height: 38, borderRadius: 19 }}
                 />
               ) : (
-                <Text style={styles.avatarText}>{userInitial}</Text>
+                <Text style={styles.avatarText}>
+                  {user ? userInitial : "M"}
+                </Text>
               )}
             </Pressable>
           </View>
@@ -1331,6 +1375,16 @@ export default function Index() {
           columnWrapperStyle={styles.gridRow}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={isRefreshingListings}
+              onRefresh={() => {
+                void refreshListings();
+              }}
+              colors={[colors.primary]}
+              tintColor={colors.primary}
+            />
+          }
           ListHeaderComponent={header}
           ListFooterComponent={footer}
           ListEmptyComponent={

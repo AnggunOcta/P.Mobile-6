@@ -64,7 +64,9 @@ export default function ItemCard({ item, calculatedDistanceKm }: Props) {
             ? formatDistanceFromUser(calculatedDistanceKm)
             : item.distanceKm !== undefined && item.area
               ? `${formatDistance(item.distanceKm)} • ${item.area}`
-              : "Data dari External API"}
+              : item.area
+                ? item.area
+                : "Data dari External API"}
         </Text>
       </View>
       <Text style={styles.cardName} numberOfLines={2}>{item.name}</Text>

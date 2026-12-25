@@ -1,4 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
+import { useRouter } from "expo-router";
 import React, { useState } from "react";
 import {
   Alert,
@@ -12,6 +13,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { usePlatform } from "../../context/PlatformContext";
 import { useRentals, type RentalOrder } from "../../context/RentalContext";
 import { formatRupiah } from "../../constants/data";
 import {
@@ -25,7 +27,9 @@ import { colors, styles } from "../../theme/styles";
 const REMINDER_DELAY_SECONDS = 10;
 
 export default function SewaSaya() {
+  const router = useRouter();
   const { orders, isLoading, refreshOrders } = useRentals();
+  const { getOrderExtra } = usePlatform();
   const [reminderIdsByOrder, setReminderIdsByOrder] = useState<
     Record<string, string>
   >({});
@@ -221,6 +225,9 @@ export default function SewaSaya() {
         }
         renderItem={({ item: order }) => {
           const hasReminder = Boolean(reminderIdsByOrder[order.id]);
+          const orderExtra = getOrderExtra(order.id, order.name);
+          const isCompleted =
+            orderExtra?.rentalStatus === "Selesai Dikembalikan";
           return (
             <View style={styles.rentalOrderCard}>
               <Image
@@ -230,7 +237,31 @@ export default function SewaSaya() {
                 style={styles.rentalOrderImage}
               />
               <View style={styles.rentalOrderDetails}>
-                <Text style={styles.nearCategory}>{order.categoryName.toUpperCase()}</Text>
+                <View
+                  style={{
+                    flexDirection: "row",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 6,
+                  }}
+                >
+                  <Text style={styles.nearCategory}>
+                    {order.categoryName.toUpperCase()}
+                  </Text>
+                  <Text
+                    style={{
+                      fontSize: 10,
+                      fontWeight: "700",
+                      color: isCompleted ? "#15803d" : colors.primary,
+                      backgroundColor: isCompleted ? "#dcfce7" : "#fef3c7",
+                      paddingHorizontal: 7,
+                      paddingVertical: 2,
+                      borderRadius: 8,
+                    }}
+                  >
+                    {isCompleted ? "Selesai" : "Berjalan"}
+                  </Text>
+                </View>
                 <Text style={styles.nearName} numberOfLines={2}>
                   {order.name}
                 </Text>
@@ -241,7 +272,84 @@ export default function SewaSaya() {
                   <Text style={styles.cardMetaText}>Total estimasi</Text>
                   <Text style={styles.price}>{formatRupiah(order.totalPrice)}</Text>
                 </View>
-                <View style={{ flexDirection: "row", marginTop: 8 }}>
+                <View
+                  style={{
+                    flexDirection: "row",
+                    flexWrap: "wrap",
+                    gap: 6,
+                    marginTop: 8,
+                  }}
+                >
+                  <Pressable
+                    onPress={() =>
+                      router.push({
+                        pathname: "/chat/[itemId]",
+                        params: {
+                          itemId: order.itemId || order.id,
+                          itemName: order.name,
+                          orderKey: orderExtra?.orderKey ?? order.id,
+                        },
+                      })
+                    }
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 5,
+                      backgroundColor: "#dcfce7",
+                      paddingHorizontal: 10,
+                      paddingVertical: 6,
+                      borderRadius: 10,
+                    }}
+                  >
+                    <Ionicons
+                      name="chatbubble-ellipses-outline"
+                      size={14}
+                      color="#15803d"
+                    />
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: "700",
+                        color: "#15803d",
+                      }}
+                    >
+                      Chat
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() =>
+                      router.push({
+                        pathname: "/receipt/[orderId]",
+                        params: { orderId: orderExtra?.orderKey ?? order.id },
+                      })
+                    }
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 5,
+                      backgroundColor: "#eef2ff",
+                      paddingHorizontal: 10,
+                      paddingVertical: 6,
+                      borderRadius: 10,
+                    }}
+                  >
+                    <Ionicons
+                      name="receipt-outline"
+                      size={14}
+                      color={colors.indigo}
+                    />
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: "700",
+                        color: colors.indigo,
+                      }}
+                    >
+                      E-Receipt &amp; Video
+                    </Text>
+                  </Pressable>
+
                   {hasReminder ? (
                     <Pressable
                       onPress={() => {

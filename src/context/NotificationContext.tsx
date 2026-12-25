@@ -2,10 +2,11 @@ import React, {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useState,
 } from "react";
-import { Platform } from "react-native";
+import { loadPersistentJson, savePersistentJson } from "../lib/storage";
 
 export type RentalNotificationItem = {
   id: string;
@@ -37,34 +38,7 @@ const NotificationContext = createContext<NotificationContextValue | null>(
   null
 );
 
-const STORAGE_KEY = "@sewakuy_notifications";
-
-function loadInitialNotifications(): RentalNotificationItem[] {
-  try {
-    if (Platform.OS === "web" && typeof localStorage !== "undefined") {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      if (stored) {
-        const parsed: unknown = JSON.parse(stored);
-        if (Array.isArray(parsed)) {
-          return parsed as RentalNotificationItem[];
-        }
-      }
-    }
-  } catch (error) {
-    console.warn("Gagal memuat riwayat notifikasi:", error);
-  }
-  return [];
-}
-
-function persistNotifications(items: RentalNotificationItem[]): void {
-  try {
-    if (Platform.OS === "web" && typeof localStorage !== "undefined") {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
-    }
-  } catch (error) {
-    console.warn("Gagal menyimpan riwayat notifikasi:", error);
-  }
-}
+const STORAGE_KEY = "sewakuy_notifications";
 
 export function NotificationProvider({
   children,
@@ -72,8 +46,22 @@ export function NotificationProvider({
   children: React.ReactNode;
 }) {
   const [notifications, setNotifications] = useState<RentalNotificationItem[]>(
-    loadInitialNotifications
+    []
   );
+
+  useEffect(() => {
+    let active = true;
+    loadPersistentJson<RentalNotificationItem[]>(STORAGE_KEY, []).then(
+      (stored) => {
+        if (active && Array.isArray(stored)) {
+          setNotifications(stored);
+        }
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const addRentalNotification = useCallback(
     (input: AddRentalNotificationInput) => {
@@ -89,8 +77,8 @@ export function NotificationProvider({
       };
 
       setNotifications((prev) => {
-        const updated = [newNotification, ...prev];
-        persistNotifications(updated);
+        const updated = [newNotification, ...prev].slice(0, 30);
+        void savePersistentJson(STORAGE_KEY, updated);
         return updated;
       });
     },
@@ -103,7 +91,7 @@ export function NotificationProvider({
       const updated = prev.map((item) =>
         item.isRead ? item : { ...item, isRead: true }
       );
-      persistNotifications(updated);
+      void savePersistentJson(STORAGE_KEY, updated);
       return updated;
     });
   }, []);

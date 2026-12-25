@@ -1,6 +1,8 @@
-import React, { createContext, useContext, useEffect, useState } from "react";
-import { Platform } from "react-native";
+import React, { createContext, useContext, useEffect, useRef, useState } from "react";
+import { formatRupiah } from "../constants/data";
 import type { RentalItem } from "../constants/types";
+import { syncCartConditionNotification } from "../lib/notifications";
+import { loadPersistentJson, savePersistentJson } from "../lib/storage";
 
 export type CartItem = {
   id: string;
@@ -20,33 +22,47 @@ interface CartContextType {
 
 const CartContext = createContext<CartContextType | null>(null);
 
-const CART_STORAGE_KEY = "@sewakuy_cart";
+const CART_STORAGE_KEY = "sewakuy_cart";
 
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const [cartItems, setCartItems] = useState<CartItem[]>([]);
+  const [isHydrated, setIsHydrated] = useState(false);
 
   useEffect(() => {
-    try {
-      if (Platform.OS === "web" && typeof localStorage !== "undefined") {
-        const stored = localStorage.getItem(CART_STORAGE_KEY);
-        if (stored) {
-          setCartItems(JSON.parse(stored));
-        }
+    let active = true;
+    loadPersistentJson<CartItem[]>(CART_STORAGE_KEY, []).then((stored) => {
+      if (!active) return;
+      if (Array.isArray(stored)) {
+        setCartItems(stored);
       }
-    } catch (e) {
-      console.warn("Gagal memuat keranjang:", e);
-    }
+      setIsHydrated(true);
+    });
+    return () => {
+      active = false;
+    };
   }, []);
+
+  const isFirstRenderRef = useRef(true);
+  const itemCount = cartItems.length;
+  const totalPrice = cartItems.reduce((sum, i) => sum + i.totalPrice, 0);
+  const firstItemName = cartItems[0]?.item.name;
+
+  useEffect(() => {
+    if (!isHydrated) return;
+    if (isFirstRenderRef.current) {
+      isFirstRenderRef.current = false;
+      if (itemCount === 0) return;
+    }
+    void syncCartConditionNotification(
+      itemCount,
+      formatRupiah(totalPrice),
+      firstItemName
+    );
+  }, [isHydrated, itemCount, totalPrice, firstItemName]);
 
   const saveCart = (items: CartItem[]) => {
     setCartItems(items);
-    try {
-      if (Platform.OS === "web" && typeof localStorage !== "undefined") {
-        localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(items));
-      }
-    } catch (e) {
-      console.warn("Gagal menyimpan keranjang:", e);
-    }
+    void savePersistentJson(CART_STORAGE_KEY, items);
   };
 
   const addToCart = (item: RentalItem, categoryName: string, durationDays: number) => {

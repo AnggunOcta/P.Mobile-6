@@ -13,6 +13,7 @@ import {
   StyleSheet,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import type { UserRole } from "../../context/AuthContext";
 import { supabase } from "../../lib/supabase";
 import { colors } from "../../theme/styles";
 
@@ -20,6 +21,7 @@ export default function LoginScreen() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
+  const [selectedRole, setSelectedRole] = useState<UserRole>("user");
   const [isRegistering, setIsRegistering] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -49,6 +51,9 @@ export default function LoginScreen() {
           options: {
             data: {
               full_name: name.trim() || cleanEmail.split("@")[0],
+              role: selectedRole,
+              is_blocked: false,
+              warning_count: 0,
             },
           },
         });
@@ -73,8 +78,10 @@ export default function LoginScreen() {
           setErrorMessage("Email atau kata sandi tidak valid: " + error.message);
         }
       }
-    } catch (err: any) {
-      setErrorMessage(err.message || "Terjadi kesalahan koneksi.");
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : "Terjadi kesalahan koneksi.";
+      setErrorMessage(message);
     } finally {
       setIsLoading(false);
     }
@@ -111,21 +118,73 @@ export default function LoginScreen() {
           {/* Form Fields */}
           <View style={authStyles.form}>
             {isRegistering && (
-              <View style={authStyles.inputGroup}>
-                <Text style={authStyles.label}>Nama Lengkap</Text>
-                <View style={authStyles.inputRow}>
-                  <Ionicons name="person-outline" size={20} color={colors.muted} />
-                  <TextInput
-                    style={authStyles.input}
-                    placeholder="Masukkan nama Anda"
-                    placeholderTextColor="#9ca3af"
-                    value={name}
-                    onChangeText={setName}
-                    autoCapitalize="words"
-                    editable={!isLoading}
-                  />
+              <>
+                <View style={authStyles.inputGroup}>
+                  <Text style={authStyles.label}>Nama Lengkap</Text>
+                  <View style={authStyles.inputRow}>
+                    <Ionicons name="person-outline" size={20} color={colors.muted} />
+                    <TextInput
+                      style={authStyles.input}
+                      placeholder="Masukkan nama Anda"
+                      placeholderTextColor="#9ca3af"
+                      value={name}
+                      onChangeText={setName}
+                      autoCapitalize="words"
+                      editable={!isLoading}
+                    />
+                  </View>
                 </View>
-              </View>
+
+                <View style={authStyles.inputGroup}>
+                  <Text style={authStyles.label}>Peran Akun</Text>
+                  <View style={authStyles.roleRow}>
+                    <TouchableOpacity
+                      style={[
+                        authStyles.roleBtn,
+                        selectedRole === "user" && authStyles.roleBtnActive,
+                      ]}
+                      onPress={() => setSelectedRole("user")}
+                      disabled={isLoading}
+                    >
+                      <Ionicons
+                        name="person-outline"
+                        size={16}
+                        color={selectedRole === "user" ? colors.primary : colors.muted}
+                      />
+                      <Text
+                        style={[
+                          authStyles.roleBtnText,
+                          selectedRole === "user" && authStyles.roleBtnTextActive,
+                        ]}
+                      >
+                        Pengguna
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[
+                        authStyles.roleBtn,
+                        selectedRole === "admin" && authStyles.roleBtnActive,
+                      ]}
+                      onPress={() => setSelectedRole("admin")}
+                      disabled={isLoading}
+                    >
+                      <Ionicons
+                        name="shield-checkmark-outline"
+                        size={16}
+                        color={selectedRole === "admin" ? colors.primary : colors.muted}
+                      />
+                      <Text
+                        style={[
+                          authStyles.roleBtnText,
+                          selectedRole === "admin" && authStyles.roleBtnTextActive,
+                        ]}
+                      >
+                        Admin Platform
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              </>
             )}
 
             <View style={authStyles.inputGroup}>
@@ -313,5 +372,34 @@ const authStyles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "600",
     color: colors.primary,
+  },
+  roleRow: {
+    flexDirection: "row",
+    gap: 10,
+  },
+  roleBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: "#f3f4f6",
+    borderWidth: 1.5,
+    borderColor: "transparent",
+  },
+  roleBtnActive: {
+    backgroundColor: "#fde8c4",
+    borderColor: colors.primary,
+  },
+  roleBtnText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: colors.muted,
+  },
+  roleBtnTextActive: {
+    color: colors.primary,
+    fontWeight: "700",
   },
 });
