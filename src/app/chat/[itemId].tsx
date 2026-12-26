@@ -1,7 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import * as ImagePicker from "expo-image-picker";
-import { useLocalSearchParams, useRouter } from "expo-router";
-import React, { useEffect, useMemo, useState } from "react";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -22,6 +22,7 @@ import MediaPreviewModal, {
   type MediaPreviewTarget,
 } from "../../components/MediaPreviewModal";
 import { useAuth } from "../../context/AuthContext";
+import { useNotifications } from "../../context/NotificationContext";
 import {
   usePlatform,
   type ChatMessage,
@@ -32,6 +33,10 @@ import {
   openLocationInMaps,
 } from "../../lib/location";
 import { uploadMediaToCloud } from "../../lib/mediaUpload";
+import {
+  notifyChatRecipient,
+  setActiveChatItemId,
+} from "../../lib/notifications";
 import { supabase } from "../../lib/supabase";
 import { colors } from "../../theme/styles";
 
@@ -75,10 +80,30 @@ export default function ChatItemScreen() {
 
   const key = itemId || "general";
   const currentUserEmail = user?.email || "pengguna@sewakuy.id";
+  const normalizedCurrentEmail = currentUserEmail.trim().toLowerCase();
+  const currentUserName =
+    user?.user_metadata?.full_name ||
+    currentUserEmail.split("@")[0] ||
+    "Pengguna";
+  const {
+    myListings,
+    orderExtras,
+    chatsByItem,
+    sendChatMessage,
+    fetchChatMessages,
+    attachConditionVideo,
+  } = usePlatform();
+  const { markChatNotificationsAsRead } = useNotifications();
+  const ownerListing = useMemo(
+    () => myListings.find((listing) => listing.id === key),
+    [myListings, key]
+  );
+  const isListingOwner = Boolean(
+    ownerListing &&
+      ownerListing.ownerEmail.trim().toLowerCase() === normalizedCurrentEmail
+  );
   const mySenderRole: "renter" | "owner" =
-    role === "owner" ? "owner" : "renter";
-  const { chatsByItem, sendChatMessage, fetchChatMessages, attachConditionVideo } =
-    usePlatform();
+    role === "owner" || isListingOwner ? "owner" : "renter";
   const [draft, setDraft] = useState("");
   const [isSendingLocation, setIsSendingLocation] = useState(false);
   const [isSendingMessage, setIsSendingMessage] = useState(false);
@@ -91,6 +116,17 @@ export default function ChatItemScreen() {
     "before"
   );
   const [previewMedia, setPreviewMedia] = useState<MediaPreviewTarget>(null);
+
+  // Tandai ruang chat aktif agar banner notifikasi ruang yang sama tidak spam saat terbuka
+  useFocusEffect(
+    useCallback(() => {
+      setActiveChatItemId(key);
+      markChatNotificationsAsRead(key);
+      return () => {
+        setActiveChatItemId(null);
+      };
+    }, [key, markChatNotificationsAsRead])
+  );
 
   // Sinkronisasi chat real-time antar HP via Supabase + polling ringan 3 detik
   useEffect(() => {
@@ -146,6 +182,58 @@ export default function ChatItemScreen() {
     }
   };
 
+  const resolveChatRecipient = useCallback((): {
+    email: string;
+    pushToken?: string;
+    recipientRole: "renter" | "owner";
+  } | null => {
+    if (ownerListing && !isListingOwner) {
+      return {
+        email: ownerListing.ownerEmail,
+        pushToken: ownerListing.ownerPushToken,
+        recipientRole: "owner",
+      };
+    }
+
+    const stored = chatsByItem[key] ?? [];
+    for (let idx = stored.length - 1; idx >= 0; idx -= 1) {
+      const candidateEmail = stored[idx].senderEmail?.trim().toLowerCase();
+      if (
+        candidateEmail &&
+        candidateEmail !== "system@sewakuy.id" &&
+        candidateEmail !== normalizedCurrentEmail
+      ) {
+        return {
+          email: stored[idx].senderEmail,
+          recipientRole: "renter",
+        };
+      }
+    }
+
+    if (isListingOwner) {
+      const matchingOrder = Object.values(orderExtras).find(
+        (extra) =>
+          extra.itemId === key &&
+          extra.renterEmail.trim().toLowerCase() !== normalizedCurrentEmail
+      );
+      if (matchingOrder) {
+        return {
+          email: matchingOrder.renterEmail,
+          recipientRole: "renter",
+        };
+      }
+    }
+
+    return null;
+  }, [
+    ownerListing,
+    isListingOwner,
+    chatsByItem,
+    key,
+    normalizedCurrentEmail,
+    orderExtras,
+  ]);
+
   const handleSendMessage = async () => {
     const text = draft.trim();
     const attachment = pendingAttachment;
@@ -156,6 +244,12 @@ export default function ChatItemScreen() {
     setDraft("");
     setPendingAttachment(null);
 
+    let sentMeta: {
+      hasLocation?: boolean;
+      hasPhoto?: boolean;
+      hasVideo?: boolean;
+    } | null = null;
+
     try {
       if (!attachment) {
         await sendChatMessage({
@@ -163,20 +257,16 @@ export default function ChatItemScreen() {
           senderRole: mySenderRole,
           text,
         });
-        return;
-      }
-
-      if (attachment.type === "location") {
+        sentMeta = {};
+      } else if (attachment.type === "location") {
         await sendChatMessage({
           itemId: key,
           senderRole: mySenderRole,
           text,
           location: attachment.location,
         });
-        return;
-      }
-
-      if (attachment.type === "photo") {
+        sentMeta = { hasLocation: true };
+      } else if (attachment.type === "photo") {
         await sendChatMessage({
           itemId: key,
           senderRole: mySenderRole,
@@ -184,10 +274,8 @@ export default function ChatItemScreen() {
           photoUri: attachment.uri,
           photoBase64: attachment.base64 ?? null,
         });
-        return;
-      }
-
-      if (attachment.type === "video") {
+        sentMeta = { hasPhoto: true };
+      } else if (attachment.type === "video") {
         const uploadedUri = await uploadMediaToCloud(attachment.uri, "videos", {
           mimeType: attachment.mimeType,
         });
@@ -212,6 +300,26 @@ export default function ChatItemScreen() {
             "Video Tersimpan Lokal",
             "Video gagal diunggah ke cloud (pastikan ukuran video kecil & koneksi stabil)."
           );
+        }
+        sentMeta = { hasVideo: true };
+      }
+
+      if (sentMeta) {
+        const recipient = resolveChatRecipient();
+        if (recipient) {
+          void notifyChatRecipient({
+            recipientEmail: recipient.email,
+            recipientPushToken: recipient.pushToken,
+            recipientRole: recipient.recipientRole,
+            senderId: user?.id,
+            senderEmail: currentUserEmail,
+            senderName: currentUserName,
+            itemId: key,
+            itemName: itemName ?? ownerListing?.name ?? "Barang Sewakuy",
+            area: area ?? ownerListing?.pickupLocation,
+            text,
+            ...sentMeta,
+          });
         }
       }
     } finally {
@@ -348,7 +456,9 @@ export default function ChatItemScreen() {
         </TouchableOpacity>
         <View style={{ flex: 1 }}>
           <Text style={styles.headerTitle} numberOfLines={1}>
-            Chat Pemilik Barang
+            {mySenderRole === "owner"
+              ? "Chat Masuk Penyewa"
+              : "Chat Pemilik Barang"}
           </Text>
           <Text style={styles.headerSub} numberOfLines={1}>
             {itemName ?? "Chat, Shareloc, Foto & Video Kondisi"}

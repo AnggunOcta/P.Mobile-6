@@ -411,7 +411,7 @@ export default function SewaSaya() {
                           color: colors.primary,
                         }}
                       >
-                        Ingatkan ({REMINDER_DELAY_SECONDS} dtk)
+                        Atur Pengingat
                       </Text>
                     </Pressable>
                   )}

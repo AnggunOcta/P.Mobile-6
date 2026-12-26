@@ -4,9 +4,14 @@ import * as Notifications from "expo-notifications";
 import { AndroidImportance } from "expo-notifications";
 import type { Href } from "expo-router";
 import { Platform } from "react-native";
+import { loadPersistentJson, savePersistentJson } from "./storage";
+import { supabase } from "./supabase";
 
 const ANDROID_RENTAL_CHANNEL_ID = "default";
 const DEFAULT_NOTIFICATION_ROUTE: Href = "/(tabs)";
+const PUSH_TOKEN_STORAGE_KEY = "sewakuy_expo_push_token";
+const OWNER_INBOX_STORAGE_PREFIX = "sewakuy_owner_inbox_";
+const EXPO_PUSH_SEND_URL = "https://exp.host/--/api/v2/push/send";
 
 export type NotificationRouter = {
   push: (href: Href) => void;
@@ -28,15 +33,37 @@ export type RentalReminderNotificationParams = {
   delaySeconds?: number;
 };
 
-// Konfigurasikan handler agar banner & suara tetap tampil saat aplikasi di foreground.
+let activeChatItemId: string | null = null;
+
+export function setActiveChatItemId(itemId: string | null): void {
+  activeChatItemId = itemId ? itemId.trim() : null;
+}
+
+// Konfigurasikan handler agar banner & suara tetap tampil saat aplikasi di foreground,
+// namun disembunyikan jika user sedang membuka ruang chat barang yang sama.
 if (Platform.OS !== "web") {
   Notifications.setNotificationHandler({
-    handleNotification: async () => ({
-      shouldShowBanner: true,
-      shouldShowList: true,
-      shouldPlaySound: true,
-      shouldSetBadge: false,
-    }),
+    handleNotification: async (notification) => {
+      const rawData = notification.request.content.data;
+      const data = isPlainRecord(rawData) ? rawData : {};
+      const incomingChatItemId =
+        typeof data.itemId === "string"
+          ? data.itemId
+          : typeof data.productId === "string"
+            ? data.productId
+            : null;
+      const isSameActiveChat =
+        Boolean(activeChatItemId) &&
+        (data.type === "chat_message" || data.screen === "/chat/[itemId]") &&
+        incomingChatItemId === activeChatItemId;
+
+      return {
+        shouldShowBanner: !isSameActiveChat,
+        shouldShowList: !isSameActiveChat,
+        shouldPlaySound: !isSameActiveChat,
+        shouldSetBadge: false,
+      };
+    },
   });
 }
 
@@ -329,10 +356,28 @@ function normalizeRouteParams(
   }
 
   if (!normalized.id) {
-    const fallbackId = data.id ?? data.itemId;
+    const fallbackId = data.id ?? data.itemId ?? data.productId;
     if (typeof fallbackId === "string" || typeof fallbackId === "number") {
       normalized.id = String(fallbackId);
     }
+  }
+  if (!normalized.itemId) {
+    const fallbackItemId = data.itemId ?? data.productId ?? data.id;
+    if (
+      typeof fallbackItemId === "string" ||
+      typeof fallbackItemId === "number"
+    ) {
+      normalized.itemId = String(fallbackItemId);
+    }
+  }
+  if (!normalized.itemName && typeof data.itemName === "string") {
+    normalized.itemName = data.itemName;
+  }
+  if (!normalized.area && typeof data.area === "string") {
+    normalized.area = data.area;
+  }
+  if (!normalized.role && typeof data.role === "string") {
+    normalized.role = data.role;
   }
   if (
     !normalized.days &&
@@ -371,6 +416,10 @@ export function routeFromNotificationResponse(
   const routeParams = normalizeRouteParams(data);
 
   if (normalizedScreen === "/item/[id]" && !routeParams.id) {
+    router.push(DEFAULT_NOTIFICATION_ROUTE);
+    return DEFAULT_NOTIFICATION_ROUTE;
+  }
+  if (normalizedScreen === "/chat/[itemId]" && !routeParams.itemId) {
     router.push(DEFAULT_NOTIFICATION_ROUTE);
     return DEFAULT_NOTIFICATION_ROUTE;
   }
@@ -444,5 +493,492 @@ export async function syncCartConditionNotification(
     });
   } catch (error) {
     console.warn("Gagal sinkronisasi notifikasi keranjang:", error);
+  }
+}
+
+export type SendRemotePushParams = {
+  expoPushToken: string;
+  title: string;
+  body: string;
+  data?: Record<string, unknown>;
+};
+
+export type NotifyOwnerRentalParams = {
+  ownerEmail: string;
+  ownerPushToken?: string;
+  renterName: string;
+  renterEmail: string;
+  itemId: string;
+  itemName: string;
+  categoryName: string;
+  durationDays: number;
+  totalPrice: number;
+  rentalDate: string;
+};
+
+export type OwnerInboxNotificationRecord = {
+  id: string;
+  recipientEmail: string;
+  senderEmail: string;
+  senderName: string;
+  itemId: string;
+  itemName: string;
+  categoryName: string;
+  rentalDate: string;
+  durationDays?: number;
+  totalPrice?: number;
+  title: string;
+  body: string;
+  status: string;
+  screen: string;
+  type: "incoming_order" | "chat_message";
+  isRead: boolean;
+  createdAt: string;
+};
+
+export type NotifyChatRecipientParams = {
+  recipientEmail: string;
+  recipientPushToken?: string;
+  recipientRole?: "renter" | "owner";
+  senderId?: string;
+  senderEmail: string;
+  senderName: string;
+  itemId: string;
+  itemName: string;
+  area?: string;
+  text: string;
+  hasLocation?: boolean;
+  hasPhoto?: boolean;
+  hasVideo?: boolean;
+};
+
+export function buildChatNotificationBody(params: {
+  text: string;
+  hasLocation?: boolean;
+  hasPhoto?: boolean;
+  hasVideo?: boolean;
+}): string {
+  if (params.hasLocation) return "Mengirim lokasi pengambilan";
+  if (params.hasPhoto) return "Mengirim foto";
+  if (params.hasVideo) return "Mengirim video kondisi barang";
+  const trimmed = params.text.trim();
+  if (!trimmed) return "Mengirim pesan baru";
+  return trimmed.length > 120 ? `${trimmed.slice(0, 117)}...` : trimmed;
+}
+
+export function getOwnerInboxStorageKey(ownerEmail: string): string {
+  return `${OWNER_INBOX_STORAGE_PREFIX}${ownerEmail.trim().toLowerCase()}`;
+}
+
+/**
+ * Menyimpan ExponentPushToken user secara lokal dan menyinkronkan ke Supabase
+ * (`user_push_tokens` / `owner_listings`) secara aman tanpa mengganggu fitur lain.
+ */
+export async function syncUserPushTokenToSupabase(
+  email: string | null | undefined,
+  userId: string | null | undefined,
+  token: string
+): Promise<void> {
+  const cleanToken = token.trim();
+  if (!cleanToken) return;
+
+  const normalizedEmail = email?.trim().toLowerCase() ?? "";
+  try {
+    await savePersistentJson(PUSH_TOKEN_STORAGE_KEY, {
+      email: normalizedEmail,
+      token: cleanToken,
+    });
+  } catch (storageErr) {
+    console.warn("Gagal menyimpan token push lokal:", storageErr);
+  }
+
+  if (!normalizedEmail) return;
+
+  try {
+    await supabase.from("user_push_tokens").upsert(
+      {
+        email: normalizedEmail,
+        user_id: userId ?? null,
+        expo_push_token: cleanToken,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "email" }
+    );
+  } catch (err) {
+    console.warn("Sinkronisasi ke user_push_tokens dilewati:", err);
+  }
+
+  try {
+    await supabase
+      .from("owner_listings")
+      .update({ owner_push_token: cleanToken })
+      .eq("owner_email", email?.trim() ?? normalizedEmail);
+  } catch (err) {
+    console.warn("Sinkronisasi owner_push_token ke owner_listings dilewati:", err);
+  }
+}
+
+/**
+ * Menyinkronkan ExponentPushToken secara diam-diam apabila izin notifikasi sudah diberikan.
+ */
+export async function syncExistingPushTokenIfGranted(
+  email: string | null | undefined,
+  userId: string | null | undefined
+): Promise<string | null> {
+  if (Platform.OS === "web" || !Device.isDevice || !email) {
+    return null;
+  }
+
+  try {
+    const existing = await Notifications.getPermissionsAsync();
+    const isGranted = existing.granted || existing.status === "granted";
+    if (!isGranted) return null;
+
+    const projectId =
+      Constants?.expoConfig?.extra?.eas?.projectId ??
+      Constants?.easConfig?.projectId;
+
+    const pushTokenData = await Notifications.getExpoPushTokenAsync(
+      projectId ? { projectId } : undefined
+    );
+    const token = pushTokenData.data;
+    if (token) {
+      await syncUserPushTokenToSupabase(email, userId, token);
+      return token;
+    }
+    return null;
+  } catch (err) {
+    console.warn("Sinkronisasi otomatis push token dilewati:", err);
+    return null;
+  }
+}
+
+/**
+ * Mengambil ExponentPushToken milik pemilik barang dari listing atau tabel `user_push_tokens`.
+ */
+export async function resolveOwnerPushToken(
+  ownerEmail: string,
+  listingPushToken?: string
+): Promise<string | null> {
+  if (listingPushToken && listingPushToken.startsWith("ExponentPushToken[")) {
+    return listingPushToken;
+  }
+
+  const normalizedOwnerEmail = ownerEmail.trim().toLowerCase();
+  if (!normalizedOwnerEmail) return null;
+
+  try {
+    const { data, error } = await supabase
+      .from("user_push_tokens")
+      .select("expo_push_token")
+      .eq("email", normalizedOwnerEmail)
+      .maybeSingle();
+
+    const tokenFromTable =
+      !error && data && typeof data.expo_push_token === "string"
+        ? data.expo_push_token
+        : null;
+    if (tokenFromTable && tokenFromTable.startsWith("ExponentPushToken[")) {
+      return tokenFromTable;
+    }
+  } catch (err) {
+    console.warn("Query user_push_tokens dilewati:", err);
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from("owner_listings")
+      .select("owner_push_token")
+      .eq("owner_email", ownerEmail.trim())
+      .not("owner_push_token", "is", null)
+      .limit(1)
+      .maybeSingle();
+
+    const tokenFromListing =
+      !error && data && typeof data.owner_push_token === "string"
+        ? data.owner_push_token
+        : null;
+    if (tokenFromListing && tokenFromListing.startsWith("ExponentPushToken[")) {
+      return tokenFromListing;
+    }
+  } catch (err) {
+    console.warn("Query owner_push_token dari owner_listings dilewati:", err);
+  }
+
+  try {
+    const localSaved = await loadPersistentJson<{
+      email?: string;
+      token?: string;
+    } | null>(PUSH_TOKEN_STORAGE_KEY, null);
+    if (
+      localSaved?.email?.toLowerCase() === normalizedOwnerEmail &&
+      localSaved.token?.startsWith("ExponentPushToken[")
+    ) {
+      return localSaved.token;
+    }
+  } catch {
+    // Abaikan jika gagal membaca cache lokal
+  }
+
+  return null;
+}
+
+/**
+ * Mengirim Remote Push Notification melalui Expo Push API (`https://exp.host/--/api/v2/push/send`).
+ */
+export async function sendExpoRemotePushNotification(
+  params: SendRemotePushParams
+): Promise<boolean> {
+  const token = params.expoPushToken.trim();
+  if (!token || !token.startsWith("ExponentPushToken[")) {
+    return false;
+  }
+
+  try {
+    const response = await fetch(EXPO_PUSH_SEND_URL, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Accept-encoding": "gzip, deflate",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        to: token,
+        sound: "default",
+        title: params.title,
+        body: params.body,
+        data: params.data ?? {},
+      }),
+    });
+
+    if (!response.ok) {
+      console.warn("Expo Push API mengembalikan status:", response.status);
+      return false;
+    }
+
+    return true;
+  } catch (err) {
+    console.warn("Gagal mengirim remote push ke Expo Push API:", err);
+    return false;
+  }
+}
+
+/**
+ * Menyimpan notifikasi pesanan masuk ke tabel `notifications` Supabase (jika ada),
+ * menyimpan fallback inbox lokal pemilik, serta mengirim Remote Push Notification
+ * ke ExponentPushToken milik pemilik barang.
+ */
+export async function notifyOwnerOfIncomingRental(
+  params: NotifyOwnerRentalParams
+): Promise<void> {
+  const title = "Pesanan Sewa Baru!";
+  const body = `${params.renterName} ingin menyewa ${params.itemName} selama ${params.durationDays} hari.`;
+  const normalizedOwnerEmail = params.ownerEmail.trim().toLowerCase();
+  if (!normalizedOwnerEmail) return;
+
+  const nowIso = new Date().toISOString();
+  const localRecord: OwnerInboxNotificationRecord = {
+    id: `owner-notif-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    recipientEmail: normalizedOwnerEmail,
+    senderEmail: params.renterEmail.trim().toLowerCase(),
+    senderName: params.renterName,
+    itemId: params.itemId,
+    itemName: params.itemName,
+    categoryName: params.categoryName,
+    rentalDate: params.rentalDate,
+    durationDays: params.durationDays,
+    totalPrice: params.totalPrice,
+    title,
+    body,
+    status: "Pesanan Masuk",
+    screen: "/item/[id]",
+    type: "incoming_order",
+    isRead: false,
+    createdAt: nowIso,
+  };
+
+  try {
+    const inboxKey = getOwnerInboxStorageKey(normalizedOwnerEmail);
+    const existingInbox = await loadPersistentJson<OwnerInboxNotificationRecord[]>(
+      inboxKey,
+      []
+    );
+    await savePersistentJson(
+      inboxKey,
+      [localRecord, ...(Array.isArray(existingInbox) ? existingInbox : [])].slice(
+        0,
+        30
+      )
+    );
+  } catch (storageErr) {
+    console.warn("Gagal menyimpan inbox lokal pemilik:", storageErr);
+  }
+
+  try {
+    const { error } = await supabase.from("notifications").insert([
+      {
+        recipient_email: normalizedOwnerEmail,
+        sender_email: localRecord.senderEmail,
+        sender_name: params.renterName,
+        item_id: params.itemId,
+        item_name: params.itemName,
+        category_name: params.categoryName,
+        rental_date: params.rentalDate,
+        duration_days: params.durationDays,
+        total_price: params.totalPrice,
+        title,
+        body,
+        status: "Pesanan Masuk",
+        screen: "/item/[id]",
+        type: "incoming_order",
+        is_read: false,
+      },
+    ]);
+
+    if (error) {
+      console.warn("Insert ke tabel notifications dilewati:", error.message);
+    }
+  } catch (err) {
+    console.warn("Gagal menyimpan notifikasi pemilik ke Supabase:", err);
+  }
+
+  try {
+    const ownerToken = await resolveOwnerPushToken(
+      params.ownerEmail,
+      params.ownerPushToken
+    );
+    if (!ownerToken) {
+      return;
+    }
+
+    await sendExpoRemotePushNotification({
+      expoPushToken: ownerToken,
+      title,
+      body,
+      data: {
+        screen: "/item/[id]",
+        productId: params.itemId,
+        id: params.itemId,
+      },
+    });
+  } catch (err) {
+    console.warn("Gagal mengirim remote push ke pemilik barang:", err);
+  }
+}
+
+/**
+ * Mengirim notifikasi pesan chat masuk ke penerima (pemilik barang / penyewa)
+ * melalui tabel `notifications` Supabase, cache inbox lokal, dan Remote Push API Expo.
+ * Seluruh proses aman dalam try-catch dan tidak mengirim notifikasi ke pengirim sendiri.
+ */
+export async function notifyChatRecipient(
+  params: NotifyChatRecipientParams
+): Promise<void> {
+  const normalizedRecipientEmail = params.recipientEmail.trim().toLowerCase();
+  const normalizedSenderEmail = params.senderEmail.trim().toLowerCase();
+  if (
+    !normalizedRecipientEmail ||
+    normalizedRecipientEmail === normalizedSenderEmail
+  ) {
+    return;
+  }
+
+  const title = `Pesan Baru dari ${params.senderName}`;
+  const body = buildChatNotificationBody({
+    text: params.text,
+    hasLocation: params.hasLocation,
+    hasPhoto: params.hasPhoto,
+    hasVideo: params.hasVideo,
+  });
+  const nowIso = new Date().toISOString();
+  const rentalDate = formatRentalDate();
+
+  const localRecord: OwnerInboxNotificationRecord = {
+    id: `chat-notif-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    recipientEmail: normalizedRecipientEmail,
+    senderEmail: normalizedSenderEmail,
+    senderName: params.senderName,
+    itemId: params.itemId,
+    itemName: params.itemName,
+    categoryName: "Chat",
+    rentalDate,
+    title,
+    body,
+    status: "Pesan Baru",
+    screen: "/chat/[itemId]",
+    type: "chat_message",
+    isRead: false,
+    createdAt: nowIso,
+  };
+
+  try {
+    const inboxKey = getOwnerInboxStorageKey(normalizedRecipientEmail);
+    const existingInbox = await loadPersistentJson<OwnerInboxNotificationRecord[]>(
+      inboxKey,
+      []
+    );
+    await savePersistentJson(
+      inboxKey,
+      [localRecord, ...(Array.isArray(existingInbox) ? existingInbox : [])].slice(
+        0,
+        30
+      )
+    );
+  } catch (storageErr) {
+    console.warn("Gagal menyimpan notifikasi chat lokal:", storageErr);
+  }
+
+  try {
+    const { error } = await supabase.from("notifications").insert([
+      {
+        recipient_email: normalizedRecipientEmail,
+        sender_email: normalizedSenderEmail,
+        sender_name: params.senderName,
+        item_id: params.itemId,
+        item_name: params.itemName,
+        category_name: "Chat",
+        rental_date: rentalDate,
+        title,
+        body,
+        status: "Pesan Baru",
+        screen: "/chat/[itemId]",
+        type: "chat_message",
+        is_read: false,
+      },
+    ]);
+
+    if (error) {
+      console.warn("Insert notifikasi chat ke Supabase dilewati:", error.message);
+    }
+  } catch (err) {
+    console.warn("Gagal menyimpan notifikasi chat ke Supabase:", err);
+  }
+
+  try {
+    const recipientToken = await resolveOwnerPushToken(
+      params.recipientEmail,
+      params.recipientPushToken
+    );
+    if (!recipientToken) {
+      return;
+    }
+
+    await sendExpoRemotePushNotification({
+      expoPushToken: recipientToken,
+      title,
+      body,
+      data: {
+        screen: "/chat/[itemId]",
+        itemId: params.itemId,
+        productId: params.itemId,
+        itemName: params.itemName,
+        senderId: params.senderId ?? "",
+        ...(params.area ? { area: params.area } : {}),
+        ...(params.recipientRole ? { role: params.recipientRole } : {}),
+        type: "chat_message",
+      },
+    });
+  } catch (err) {
+    console.warn("Gagal mengirim remote push chat ke penerima:", err);
   }
 }

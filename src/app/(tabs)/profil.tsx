@@ -23,6 +23,7 @@ import MediaPreviewModal, {
 import { categories, formatRupiah } from "../../constants/data";
 import type { CategoryId } from "../../constants/types";
 import { useAuth } from "../../context/AuthContext";
+import { useNotifications } from "../../context/NotificationContext";
 import {
   usePlatform,
   type ListingAvailability,
@@ -50,6 +51,7 @@ export async function pickVerificationDocument(): Promise<DocumentPicker.Documen
 export default function Profil() {
   const { user, isAdmin, signOut } = useAuth();
   const { profilePhotoUri, setProfilePhotoUri } = useProfileMedia();
+  const { notifications } = useNotifications();
   const {
     myOwnListings,
     currentUserAccount,
@@ -87,6 +89,11 @@ export default function Profil() {
   const [isSavingListing, setIsSavingListing] = useState(false);
   const [previewMedia, setPreviewMedia] = useState<MediaPreviewTarget>(null);
 
+  const normalizedUserEmail = user?.email?.trim().toLowerCase() ?? "";
+  const isListingOwner = (item: OwnerListing): boolean =>
+    Boolean(normalizedUserEmail) &&
+    item.ownerEmail.trim().toLowerCase() === normalizedUserEmail;
+
   const openAddListingModal = () => {
     if (isCurrentUserBlocked) {
       showNotice(
@@ -108,6 +115,20 @@ export default function Profil() {
   };
 
   const openEditListingModal = (item: OwnerListing) => {
+    if (isCurrentUserBlocked) {
+      showNotice(
+        "Akun Diblokir",
+        "Akun yang diblokir Admin tidak dapat mengedit barang."
+      );
+      return;
+    }
+    if (!isListingOwner(item)) {
+      showNotice(
+        "Akses Ditolak",
+        "Hanya pemilik barang yang dapat mengedit barang ini."
+      );
+      return;
+    }
     setEditingListingId(item.id);
     setListingName(item.name);
     setListingCategory(item.categoryId);
@@ -125,6 +146,20 @@ export default function Profil() {
   };
 
   const handleConfirmDeleteListing = (item: OwnerListing) => {
+    if (isCurrentUserBlocked) {
+      showNotice(
+        "Akun Diblokir",
+        "Akun yang diblokir Admin tidak dapat menghapus barang."
+      );
+      return;
+    }
+    if (!isListingOwner(item)) {
+      showNotice(
+        "Akses Ditolak",
+        "Hanya pemilik barang yang dapat menghapus barang ini."
+      );
+      return;
+    }
     if (Platform.OS === "web") {
       if (window.confirm(`Hapus "${item.name}" dari daftar barang disewakan?`)) {
         deleteOwnerListing(item.id);
@@ -223,7 +258,7 @@ export default function Profil() {
     }
 
     if (editingListingId) {
-      updateOwnerListing(editingListingId, {
+      const updated = updateOwnerListing(editingListingId, {
         name: listingName,
         categoryId: listingCategory,
         pricePerDay: parsedPrice,
@@ -236,10 +271,17 @@ export default function Profil() {
       });
       setShowAddListingModal(false);
       setEditingListingId(null);
-      showNotice(
-        "Barang Diperbarui",
-        `Perubahan pada "${listingName.trim()}" berhasil disimpan dan disinkronkan.`
-      );
+      if (updated) {
+        showNotice(
+          "Barang Diperbarui",
+          `Perubahan pada "${listingName.trim()}" berhasil disimpan dan disinkronkan.`
+        );
+      } else {
+        showNotice(
+          "Akses Ditolak",
+          "Hanya pemilik barang yang diizinkan mengubah data barang ini."
+        );
+      }
       return;
     }
 
@@ -547,7 +589,13 @@ export default function Profil() {
             </TouchableOpacity>
           </View>
 
-          {myOwnListings.map((item) => {
+          {myOwnListings.length === 0 ? (
+            <Text style={styles.listingsSub}>
+              Belum ada barang yang Anda unggah untuk disewakan.
+            </Text>
+          ) : (
+            myOwnListings.map((item) => {
+            const canManageListing = isListingOwner(item);
             const statusColor =
               item.status === "pending"
                 ? { bg: "#fef3c7", text: colors.primary, label: "Menunggu Moderasi" }
@@ -659,37 +707,54 @@ export default function Profil() {
                         size={14}
                         color="#15803d"
                       />
-                      <Text style={styles.chatListingBtnText}>Chat</Text>
+                      <Text style={styles.chatListingBtnText}>
+                        {(() => {
+                          const unreadItemChats = notifications.filter(
+                            (n) =>
+                              !n.isRead &&
+                              n.type === "chat_message" &&
+                              n.itemId === item.id
+                          ).length;
+                          return unreadItemChats > 0
+                            ? `Chat (${unreadItemChats})`
+                            : "Chat";
+                        })()}
+                      </Text>
                     </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.editListingBtn}
-                      onPress={() => openEditListingModal(item)}
-                      activeOpacity={0.8}
-                    >
-                      <Ionicons
-                        name="create-outline"
-                        size={14}
-                        color={colors.primary}
-                      />
-                      <Text style={styles.editListingBtnText}>Edit</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.deleteListingBtn}
-                      onPress={() => handleConfirmDeleteListing(item)}
-                      activeOpacity={0.8}
-                    >
-                      <Ionicons
-                        name="trash-outline"
-                        size={14}
-                        color="#b91c1c"
-                      />
-                      <Text style={styles.deleteListingBtnText}>Hapus</Text>
-                    </TouchableOpacity>
+                    {canManageListing ? (
+                      <>
+                        <TouchableOpacity
+                          style={styles.editListingBtn}
+                          onPress={() => openEditListingModal(item)}
+                          activeOpacity={0.8}
+                        >
+                          <Ionicons
+                            name="create-outline"
+                            size={14}
+                            color={colors.primary}
+                          />
+                          <Text style={styles.editListingBtnText}>Edit</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.deleteListingBtn}
+                          onPress={() => handleConfirmDeleteListing(item)}
+                          activeOpacity={0.8}
+                        >
+                          <Ionicons
+                            name="trash-outline"
+                            size={14}
+                            color="#b91c1c"
+                          />
+                          <Text style={styles.deleteListingBtnText}>Hapus</Text>
+                        </TouchableOpacity>
+                      </>
+                    ) : null}
                   </View>
                 </View>
               </Pressable>
             );
-          })}
+          })
+          )}
         </View>
 
         {/* Modul 6: Menu Navigasi ke Layar Token Push Notifikasi (src/app/push.tsx) */}

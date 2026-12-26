@@ -15,7 +15,11 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { registerForPushNotificationsAsync } from "../lib/notifications";
+import { useAuth } from "../context/AuthContext";
+import {
+  registerForPushNotificationsAsync,
+  syncUserPushTokenToSupabase,
+} from "../lib/notifications";
 import { colors } from "../theme/styles";
 
 const EXPO_PUSH_TOOL_URL = "https://expo.dev/notifications";
@@ -32,6 +36,7 @@ const SAMPLE_PAYLOAD_JSON = JSON.stringify(
  */
 export default function PushTokenScreen() {
   const router = useRouter();
+  const { user } = useAuth();
   const [expoPushToken, setExpoPushToken] = useState<string>("");
   const [isLoading, setIsLoading] = useState(false);
   const [registrationStatus, setRegistrationStatus] = useState<string>(
@@ -59,6 +64,7 @@ export default function PushTokenScreen() {
       if (result.token) {
         setExpoPushToken(result.token);
         setIsSuccess(true);
+        void syncUserPushTokenToSupabase(user?.email, user?.id, result.token);
       } else {
         setExpoPushToken("");
         setIsSuccess(false);

@@ -28,6 +28,7 @@ import {
 import { createRentalOrder, useRentals } from "../../context/RentalContext";
 import {
   formatRentalDate,
+  notifyOwnerOfIncomingRental,
   requestNotificationPermission,
   sendRentalSuccessNotification,
 } from "../../lib/notifications";
@@ -38,8 +39,12 @@ export default function Keranjang() {
   const { cartItems, removeFromCart, clearCart } = useCart();
   const { addRentalNotification } = useNotifications();
   const { addOrder } = useRentals();
-  const { isCurrentUserBlocked, saveOrderExtra, submitKtpVerification } =
-    usePlatform();
+  const {
+    myListings,
+    isCurrentUserBlocked,
+    saveOrderExtra,
+    submitKtpVerification,
+  } = usePlatform();
   const router = useRouter();
 
   const [pendingCheckout, setPendingCheckout] = useState<{
@@ -185,6 +190,28 @@ export default function Keranjang() {
         cartItem.item.name,
         cartItem.categoryName
       );
+
+      const ownerListing = myListings.find(
+        (listing) => listing.id === cartItem.item.id
+      );
+      if (
+        ownerListing &&
+        ownerListing.ownerEmail.trim().toLowerCase() !==
+          renterEmail.trim().toLowerCase()
+      ) {
+        void notifyOwnerOfIncomingRental({
+          ownerEmail: ownerListing.ownerEmail,
+          ownerPushToken: ownerListing.ownerPushToken,
+          renterName,
+          renterEmail,
+          itemId: cartItem.item.id,
+          itemName: cartItem.item.name,
+          categoryName: cartItem.categoryName,
+          durationDays: cartItem.durationDays,
+          totalPrice: cartItem.totalPrice,
+          rentalDate: formatRentalDate(),
+        });
+      }
     }
 
     removeFromCart(cartItem.id);
@@ -274,6 +301,31 @@ export default function Keranjang() {
         itemNames,
         categoryNames
       );
+
+      const rentalDate = formatRentalDate();
+      savedItems.forEach((cartItem) => {
+        const ownerListing = myListings.find(
+          (listing) => listing.id === cartItem.item.id
+        );
+        if (
+          ownerListing &&
+          ownerListing.ownerEmail.trim().toLowerCase() !==
+            renterEmail.trim().toLowerCase()
+        ) {
+          void notifyOwnerOfIncomingRental({
+            ownerEmail: ownerListing.ownerEmail,
+            ownerPushToken: ownerListing.ownerPushToken,
+            renterName,
+            renterEmail,
+            itemId: cartItem.item.id,
+            itemName: cartItem.item.name,
+            categoryName: cartItem.categoryName,
+            durationDays: cartItem.durationDays,
+            totalPrice: cartItem.totalPrice,
+            rentalDate,
+          });
+        }
+      });
     }
 
     clearCart();

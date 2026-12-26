@@ -17,8 +17,10 @@ export type ListingAvailability = "Aktif" | "Sedang Disewa";
 
 export type OwnerListing = {
   id: string;
+  ownerId?: string;
   ownerEmail: string;
   ownerName: string;
+  ownerPushToken?: string;
   name: string;
   categoryId: CategoryId;
   pricePerDay: number;
@@ -226,8 +228,10 @@ type AddOwnerListingInput = {
 
 type SupabaseListingRow = {
   id: string;
+  owner_id?: string | null;
   owner_email: string;
   owner_name: string;
+  owner_push_token?: string | null;
   name: string;
   category_id: string;
   price_per_day: number;
@@ -264,8 +268,10 @@ function mapSupabaseListing(row: SupabaseListingRow): OwnerListing {
 
   return {
     id: String(row.id),
+    ownerId: row.owner_id ?? undefined,
     ownerEmail: row.owner_email || "pengguna@sewakuy.id",
     ownerName: row.owner_name || "Pemilik Barang",
+    ownerPushToken: row.owner_push_token ?? undefined,
     name: row.name,
     categoryId,
     pricePerDay: Number(row.price_per_day) || 0,
@@ -370,8 +376,8 @@ type PlatformContextValue = {
   reports: UserReport[];
   managedUsers: ManagedUserAccount[];
   addOwnerListing: (input: AddOwnerListingInput) => Promise<AddListingResult>;
-  updateOwnerListing: (id: string, updates: UpdateOwnerListingInput) => void;
-  deleteOwnerListing: (id: string) => void;
+  updateOwnerListing: (id: string, updates: UpdateOwnerListingInput) => boolean;
+  deleteOwnerListing: (id: string) => boolean;
   moderateListing: (id: string, status: ModerationStatus, note?: string) => void;
   submitKtpVerification: (input: SubmitKtpInput) => string;
   reviewKtpVerification: (
@@ -515,6 +521,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const currentUserName =
     user?.user_metadata?.full_name || user?.email?.split("@")[0] || "Pengguna";
   const currentUserEmail = user?.email || "pengguna@sewakuy.id";
+  const normalizedCurrentEmail = user?.email?.trim().toLowerCase() ?? "";
 
   const managedUsers = useMemo<UserProfile[]>(() => {
     if (!user?.email) return state.managedUsers;
@@ -533,6 +540,16 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       ...state.managedUsers,
     ];
   }, [state.managedUsers, user, currentUserName, role]);
+
+  const currentUserAccount = useMemo(
+    () =>
+      managedUsers.find(
+        (acc) => acc.email.trim().toLowerCase() === normalizedCurrentEmail
+      ),
+    [managedUsers, normalizedCurrentEmail]
+  );
+
+  const isCurrentUserBlocked = Boolean(currentUserAccount?.is_blocked);
 
   const addOwnerListing = useCallback(
     async (input: AddOwnerListingInput): Promise<AddListingResult> => {
@@ -617,11 +634,24 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateOwnerListing = useCallback(
-    (id: string, updates: UpdateOwnerListingInput) => {
+    (id: string, updates: UpdateOwnerListingInput): boolean => {
+      if (!normalizedCurrentEmail || isCurrentUserBlocked) {
+        return false;
+      }
+
+      const target = state.myListings.find((item) => item.id === id);
+      if (
+        !target ||
+        target.ownerEmail.trim().toLowerCase() !== normalizedCurrentEmail
+      ) {
+        return false;
+      }
+
       updateState((prev) => ({
         ...prev,
         myListings: prev.myListings.map((item) =>
-          item.id === id
+          item.id === id &&
+          item.ownerEmail.trim().toLowerCase() === normalizedCurrentEmail
             ? {
                 ...item,
                 name: updates.name !== undefined ? updates.name.trim() : item.name,
@@ -663,29 +693,60 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
             );
           }
           if (Object.keys(payload).length > 0) {
-            await supabase.from("owner_listings").update(payload).eq("id", id);
+            await supabase
+              .from("owner_listings")
+              .update(payload)
+              .eq("id", id)
+              .eq("owner_email", target.ownerEmail);
           }
         } catch (err) {
           console.warn("Update owner_listings ke Supabase gagal:", err);
         }
       })();
+
+      return true;
     },
-    [updateState]
+    [isCurrentUserBlocked, normalizedCurrentEmail, state.myListings, updateState]
   );
 
   const deleteOwnerListing = useCallback(
-    (id: string) => {
+    (id: string): boolean => {
+      const target = state.myListings.find((item) => item.id === id);
+      if (!target) return false;
+
+      const isOwner =
+        Boolean(normalizedCurrentEmail) &&
+        target.ownerEmail.trim().toLowerCase() === normalizedCurrentEmail;
+      const isPlatformAdmin = role === "admin";
+
+      if (!isPlatformAdmin && (!isOwner || isCurrentUserBlocked)) {
+        return false;
+      }
+
       updateState((prev) => ({
         ...prev,
         myListings: prev.myListings.filter((item) => item.id !== id),
       }));
-      void supabase
+
+      const deleteQuery = supabase
         .from("owner_listings")
         .delete()
-        .eq("id", id)
-        .then(() => undefined, () => undefined);
+        .eq("id", id);
+
+      void (isPlatformAdmin
+        ? deleteQuery
+        : deleteQuery.eq("owner_email", target.ownerEmail)
+      ).then(() => undefined, () => undefined);
+
+      return true;
     },
-    [updateState]
+    [
+      isCurrentUserBlocked,
+      normalizedCurrentEmail,
+      role,
+      state.myListings,
+      updateState,
+    ]
   );
 
   const moderateListing = useCallback(
@@ -985,15 +1046,14 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     [managedUsers, updateState]
   );
 
-  const myOwnListings = useMemo<OwnerListing[]>(
-    () =>
-      state.myListings.filter(
-        (listing) =>
-          listing.ownerEmail === currentUserEmail ||
-          listing.ownerEmail === "pengguna@sewakuy.id"
-      ),
-    [state.myListings, currentUserEmail]
-  );
+  // Hanya tampilkan barang milik akun yang sedang login (penyewa tidak melihat/mengedit barang pemilik lain)
+  const myOwnListings = useMemo<OwnerListing[]>(() => {
+    if (!normalizedCurrentEmail) return [];
+    return state.myListings.filter(
+      (listing) =>
+        listing.ownerEmail.trim().toLowerCase() === normalizedCurrentEmail
+    );
+  }, [state.myListings, normalizedCurrentEmail]);
 
   const approvedListingRentalItems = useMemo<RentalItem[]>(
     () =>
@@ -1015,13 +1075,6 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         })),
     [state.myListings]
   );
-
-  const currentUserAccount = useMemo(
-    () => managedUsers.find((acc) => acc.email === currentUserEmail),
-    [managedUsers, currentUserEmail]
-  );
-
-  const isCurrentUserBlocked = Boolean(currentUserAccount?.is_blocked);
 
   const value = useMemo<PlatformContextValue>(
     () => ({

@@ -89,6 +89,27 @@ const sortOptions: {
 const featuredCategories: BrowseCategory[] = [
   {
     id: "outdoor",
+    label: "Outdoor",
+    emoji: "🏕️",
+    backgroundColor: "#e5f7e9",
+  },
+  {
+    id: "fashion",
+    label: "Fashion",
+    emoji: "👗",
+    backgroundColor: "#f2eaff",
+  },
+  {
+    id: "elektronik",
+    label: "Elektronik",
+    emoji: "💻",
+    backgroundColor: "#e8edff",
+  },
+];
+
+const modalCategories: BrowseCategory[] = [
+  {
+    id: "outdoor",
     label: "Outdoor & Camping",
     emoji: "🏕️",
     backgroundColor: "#e5f7e9",
@@ -105,10 +126,6 @@ const featuredCategories: BrowseCategory[] = [
     emoji: "💻",
     backgroundColor: "#e8edff",
   },
-];
-
-const modalCategories: BrowseCategory[] = [
-  ...featuredCategories,
   {
     id: "kamera",
     label: "Kamera & Fotografi",
@@ -144,7 +161,14 @@ export default function Index() {
   const router = useRouter();
   const { user } = useAuth();
   const { profilePhotoUri } = useProfileMedia();
-  const { notifications, unreadCount, markAllAsRead } = useNotifications();
+  const {
+    notifications,
+    unreadCount,
+    unreadChatCount,
+    latestUnreadChat,
+    markAllAsRead,
+    refreshNotifications,
+  } = useNotifications();
   const {
     approvedListingRentalItems,
     isRefreshingListings,
@@ -154,7 +178,8 @@ export default function Index() {
   useFocusEffect(
     useCallback(() => {
       void refreshListings();
-    }, [refreshListings])
+      void refreshNotifications();
+    }, [refreshListings, refreshNotifications])
   );
   const displayName = user?.user_metadata?.full_name || user?.email?.split("@")[0] || "User";
   const userInitial = displayName.charAt(0).toUpperCase();
@@ -176,6 +201,8 @@ export default function Index() {
   >({});
   const [isGeocodingProducts, setIsGeocodingProducts] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
+  const flatListRef = useRef<FlatList<RentalItem>>(null);
+  const productsSectionYRef = useRef(0);
   const [locationStatusMessage, setLocationStatusMessage] = useState<
     string | null
   >(null);
@@ -544,6 +571,7 @@ export default function Index() {
   ]);
   const handleOpenNotifications = () => {
     setNotificationModalVisible(true);
+    void refreshNotifications();
     markAllAsRead();
   };
 
@@ -607,13 +635,11 @@ export default function Index() {
     <View>
       {/* Greeting */}
       <View style={styles.greetingRow}>
-        <View>
-          <Text style={styles.greeting}>Halo, {displayName}! 👋</Text>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.greeting} numberOfLines={1}>
+            Halo, {displayName}! 👋
+          </Text>
           <Text style={styles.subGreeting}>Mau sewa barang apa hari ini?</Text>
-        </View>
-        <View style={styles.savePill}>
-          <Ionicons name="leaf" size={14} color={colors.primary} />
-          <Text style={styles.savePillText}>Hemat 68%</Text>
         </View>
       </View>
 
@@ -661,7 +687,7 @@ export default function Index() {
                 {category.emoji}
               </Text>
             </View>
-            <Text style={styles.featuredCategoryLabel} numberOfLines={2}>
+            <Text style={styles.featuredCategoryLabel} numberOfLines={1}>
               {category.label}
             </Text>
           </Pressable>
@@ -682,7 +708,7 @@ export default function Index() {
               🛍️
             </Text>
           </View>
-          <Text style={styles.featuredCategoryLabel} numberOfLines={2}>
+          <Text style={styles.featuredCategoryLabel} numberOfLines={1}>
             Semua
           </Text>
         </Pressable>
@@ -691,23 +717,42 @@ export default function Index() {
       {/* Banner */}
       <View style={styles.banner}>
         <View style={{ flex: 1 }}>
-          <Text style={styles.bannerTag}>SPESIAL AKHIR PEKAN</Text>
-          <Text style={styles.bannerTitle}>Hemat hingga 40%</Text>
+          <Text style={styles.bannerTag}>SEWA MUDAH &amp; HEMAT</Text>
+          <Text style={styles.bannerTitle}>Sewa Apa Aja Tanpa Ribet</Text>
           <Text style={styles.bannerDesc}>
-            Ratusan gadget, outdoor, dan perlengkapan acara siap disewa.
+            Ratusan gadget, outdoor, dan perlengkapan acara siap dipakai kapan saja.
           </Text>
           <Pressable
             style={styles.bannerBtn}
-            onPress={() => setSelected("semua")}
+            onPress={() => {
+              setSelected("semua");
+              requestAnimationFrame(() => {
+                flatListRef.current?.scrollToOffset({
+                  offset: Math.max(0, productsSectionYRef.current - 8),
+                  animated: true,
+                });
+              });
+            }}
           >
             <Text style={styles.bannerBtnText}>Sewa Sekarang</Text>
             <Ionicons name="arrow-forward" size={16} color="#3b2300" />
           </Pressable>
         </View>
-        <Image
-          source={{ uri: "https://picsum.photos/seed/sewakuy-promo/200/200" }}
-          style={styles.bannerImg}
-        />
+        <View
+          style={styles.bannerIllustration}
+          accessible
+          accessibilityLabel="Ilustrasi sewa gadget, perlengkapan outdoor, dan acara"
+        >
+          <View style={styles.bannerSubBadgeTop}>
+            <Ionicons name="bonfire-outline" size={16} color="#15803d" />
+          </View>
+          <View style={styles.bannerMainBadge}>
+            <Ionicons name="camera-outline" size={28} color={colors.indigo} />
+          </View>
+          <View style={styles.bannerSubBadgeBottom}>
+            <Ionicons name="sparkles-outline" size={16} color={colors.primary} />
+          </View>
+        </View>
       </View>
 
       <View style={styles.homeFilters}>
@@ -776,7 +821,13 @@ export default function Index() {
       ) : null}
 
       {/* Judul list */}
-      {renderSectionHeader(selectedCategoryLabel, `${filtered.length} produk`)}
+      <View
+        onLayout={(event) => {
+          productsSectionYRef.current = event.nativeEvent.layout.y;
+        }}
+      >
+        {renderSectionHeader(selectedCategoryLabel, `${filtered.length} produk`)}
+      </View>
     </View>
   );
 
@@ -1128,106 +1179,168 @@ export default function Index() {
                   </Text>
                 </View>
               }
-              renderItem={({ item: notif }) => (
-                <Pressable
-                  onPress={() => {
-                    handleCloseNotifications();
-                    router.push("/(tabs)/sewa-saya");
-                  }}
-                  style={{
-                    backgroundColor: colors.bg,
-                    borderRadius: 18,
-                    padding: 14,
-                    marginBottom: 10,
-                    borderWidth: 1,
-                    borderColor: "#e5e7eb",
-                  }}
-                >
-                  <View
+              renderItem={({ item: notif }) => {
+                const isIncomingOrder = notif.type === "incoming_order";
+                const isChatMessage = notif.type === "chat_message";
+                const notifIconName = isChatMessage
+                  ? "chatbubble-ellipses"
+                  : isIncomingOrder
+                    ? "notifications"
+                    : "checkmark-circle";
+                const notifIconColor = isChatMessage
+                  ? colors.indigo
+                  : isIncomingOrder
+                    ? colors.primary
+                    : "#16a34a";
+                const badgeBg = isChatMessage
+                  ? "#e0e7ff"
+                  : isIncomingOrder
+                    ? "#fef3c7"
+                    : "#dcfce7";
+                const badgeTextColor = isChatMessage
+                  ? colors.indigo
+                  : isIncomingOrder
+                    ? colors.primary
+                    : "#166534";
+                const cardBorderColor = isChatMessage
+                  ? "#c7d2fe"
+                  : isIncomingOrder
+                    ? "#fed7aa"
+                    : "#e5e7eb";
+                const ctaLabel = isChatMessage
+                  ? "Buka Chat ›"
+                  : isIncomingOrder
+                    ? "Kelola Barang ›"
+                    : "Lihat Pesanan ›";
+
+                return (
+                  <Pressable
+                    onPress={() => {
+                      handleCloseNotifications();
+                      if (notif.screen === "/chat/[itemId]" && notif.itemId) {
+                        router.push({
+                          pathname: "/chat/[itemId]",
+                          params: {
+                            itemId: notif.itemId,
+                            itemName: notif.itemName || "Pesan Sewakuy",
+                          },
+                        });
+                      } else if (notif.screen === "/item/[id]" && notif.itemId) {
+                        router.push({
+                          pathname: "/item/[id]",
+                          params: { id: notif.itemId },
+                        });
+                      } else {
+                        router.push("/(tabs)/sewa-saya");
+                      }
+                    }}
                     style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 8,
+                      backgroundColor: colors.bg,
+                      borderRadius: 18,
+                      padding: 14,
+                      marginBottom: 10,
+                      borderWidth: 1,
+                      borderColor: cardBorderColor,
                     }}
                   >
                     <View
                       style={{
                         flexDirection: "row",
                         alignItems: "center",
+                        justifyContent: "space-between",
                         gap: 8,
-                        flex: 1,
                       }}
                     >
-                      <Ionicons
-                        name="checkmark-circle"
-                        size={18}
-                        color="#16a34a"
-                      />
-                      <Text
-                        style={[styles.nearName, { flex: 1, marginTop: 0 }]}
-                        numberOfLines={1}
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 8,
+                          flex: 1,
+                        }}
                       >
-                        {notif.title}
-                      </Text>
-                    </View>
-                    <View
-                      style={[
-                        styles.badge,
-                        {
-                          marginTop: 0,
-                          backgroundColor: "#dcfce7",
-                        },
-                      ]}
-                    >
-                      <Text
+                        <Ionicons
+                          name={notifIconName}
+                          size={18}
+                          color={notifIconColor}
+                        />
+                        <Text
+                          style={[styles.nearName, { flex: 1, marginTop: 0 }]}
+                          numberOfLines={1}
+                        >
+                          {notif.title}
+                        </Text>
+                      </View>
+                      <View
                         style={[
-                          styles.badgeText,
-                          { color: "#166534" },
+                          styles.badge,
+                          {
+                            marginTop: 0,
+                            backgroundColor: badgeBg,
+                          },
                         ]}
                       >
-                        {notif.status}
+                        <Text
+                          style={[
+                            styles.badgeText,
+                            { color: badgeTextColor },
+                          ]}
+                        >
+                          {notif.status}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <Text
+                      style={[
+                        styles.nearCategory,
+                        { marginTop: 8 },
+                      ]}
+                    >
+                      {notif.categoryName.toUpperCase()}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.nearName,
+                        { marginTop: 2 },
+                      ]}
+                    >
+                      {notif.itemName}
+                    </Text>
+                    {notif.body ? (
+                      <Text
+                        style={[
+                          styles.cardMetaText,
+                          { marginTop: 4, lineHeight: 17 },
+                        ]}
+                      >
+                        {notif.body}
+                      </Text>
+                    ) : null}
+
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        marginTop: 10,
+                        paddingTop: 8,
+                        borderTopWidth: 1,
+                        borderTopColor: "#e5e7eb",
+                      }}
+                    >
+                      <Text style={styles.cardMetaText}>
+                        {isChatMessage
+                          ? `Tanggal: ${notif.rentalDate}`
+                          : `Tanggal Sewa: ${notif.rentalDate}`}
+                      </Text>
+                      <Text style={[styles.sectionLink, { fontSize: 12 }]}>
+                        {ctaLabel}
                       </Text>
                     </View>
-                  </View>
-
-                  <Text
-                    style={[
-                      styles.nearCategory,
-                      { marginTop: 8 },
-                    ]}
-                  >
-                    {notif.categoryName.toUpperCase()}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.nearName,
-                      { marginTop: 2 },
-                    ]}
-                  >
-                    {notif.itemName}
-                  </Text>
-
-                  <View
-                    style={{
-                      flexDirection: "row",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      marginTop: 10,
-                      paddingTop: 8,
-                      borderTopWidth: 1,
-                      borderTopColor: "#e5e7eb",
-                    }}
-                  >
-                    <Text style={styles.cardMetaText}>
-                      Tanggal Sewa: {notif.rentalDate}
-                    </Text>
-                    <Text style={[styles.sectionLink, { fontSize: 12 }]}>
-                      Lihat Pesanan ›
-                    </Text>
-                  </View>
-                </Pressable>
-              )}
+                  </Pressable>
+                );
+              }}
             />
           </View>
         </View>
@@ -1235,7 +1348,7 @@ export default function Index() {
       <View style={styles.wrapper}>
         {/* Header */}
         <View style={styles.header}>
-          <View style={{ flex: 1, marginRight: 12 }}>
+          <View style={{ flex: 1, minWidth: 0 }}>
             <Image
               source={require("../../../assets/images/sewakuy-logo.png")}
               style={styles.homeLogo}
@@ -1249,7 +1362,7 @@ export default function Index() {
               accessibilityRole="button"
               accessibilityLabel={`Lokasi saat ini: ${userLocation}`}
             >
-              <Ionicons name="location" size={18} color={colors.primary} />
+              <Ionicons name="location" size={16} color={colors.primary} />
               <Text
                 style={[styles.locationText, { flexShrink: 1 }]}
                 numberOfLines={1}
@@ -1260,7 +1373,7 @@ export default function Index() {
               {isLocating ? (
                 <ActivityIndicator size="small" color={colors.primary} />
               ) : (
-                <Ionicons name="chevron-down" size={16} color={colors.text} />
+                <Ionicons name="chevron-down" size={15} color={colors.text} />
               )}
             </Pressable>
           </View>
@@ -1270,19 +1383,19 @@ export default function Index() {
               accessibilityRole="button"
               accessibilityLabel="Notifikasi"
               hitSlop={8}
-              style={{ position: "relative" }}
+              style={styles.headerIconBtn}
             >
               <Ionicons
                 name="notifications-outline"
-                size={24}
+                size={23}
                 color={colors.text}
               />
               {unreadCount > 0 ? (
                 <View
                   style={{
                     position: "absolute",
-                    top: -4,
-                    right: -5,
+                    top: -2,
+                    right: -2,
                     minWidth: 16,
                     height: 16,
                     borderRadius: 8,
@@ -1311,8 +1424,9 @@ export default function Index() {
                     ? {
                         pathname: "/chat/[itemId]",
                         params: {
-                          itemId: "general",
-                          itemName: "Pesan Sewakuy",
+                          itemId: latestUnreadChat?.itemId || "general",
+                          itemName:
+                            latestUnreadChat?.itemName || "Pesan Sewakuy",
                         },
                       }
                     : "/(auth)/login"
@@ -1321,8 +1435,35 @@ export default function Index() {
               hitSlop={8}
               accessibilityRole="button"
               accessibilityLabel="Buka Chat"
+              style={styles.headerIconBtn}
             >
-              <Ionicons name="chatbox-outline" size={24} color={colors.text} />
+              <Ionicons name="chatbox-outline" size={23} color={colors.text} />
+              {unreadChatCount > 0 ? (
+                <View
+                  style={{
+                    position: "absolute",
+                    top: -2,
+                    right: -2,
+                    minWidth: 16,
+                    height: 16,
+                    borderRadius: 8,
+                    backgroundColor: "#ef4444",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    paddingHorizontal: 3,
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: "#fff",
+                      fontSize: 10,
+                      fontWeight: "800",
+                    }}
+                  >
+                    {unreadChatCount > 9 ? "9+" : unreadChatCount}
+                  </Text>
+                </View>
+              ) : null}
             </Pressable>
             <Pressable
               style={styles.avatar}
@@ -1369,6 +1510,7 @@ export default function Index() {
         ) : null}
 
         <FlatList
+          ref={flatListRef}
           data={filtered}
           keyExtractor={(item) => item.id}
           numColumns={2}

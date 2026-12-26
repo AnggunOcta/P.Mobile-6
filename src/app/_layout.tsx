@@ -12,11 +12,17 @@ import {
 import { AuthProvider, useAuth } from "../context/AuthContext";
 import { CartProvider } from "../context/CartContext";
 import { FavoriteProvider } from "../context/FavoriteContext";
-import { NotificationProvider } from "../context/NotificationContext";
+import {
+  NotificationProvider,
+  useNotifications,
+} from "../context/NotificationContext";
 import { PlatformProvider } from "../context/PlatformContext";
 import { ProfileMediaProvider } from "../context/ProfileMediaContext";
 import { RentalProvider } from "../context/RentalContext";
-import { routeFromNotificationResponse } from "../lib/notifications";
+import {
+  routeFromNotificationResponse,
+  syncExistingPushTokenIfGranted,
+} from "../lib/notifications";
 
 function SplashScreen() {
   return (
@@ -78,15 +84,24 @@ function RouteGuard({ children }: { children: React.ReactNode }) {
     }
   }, [user, isAdmin, isLoading, isSplashVisible, segments, router]);
 
+  const { refreshNotifications } = useNotifications();
   const isReadyForNotificationRouting =
     !isLoading && !isSplashVisible && Boolean(user);
   const isReadyRef = useRef(isReadyForNotificationRouting);
   const routerRef = useRef(router);
+  const refreshNotificationsRef = useRef(refreshNotifications);
 
   useEffect(() => {
     isReadyRef.current = isReadyForNotificationRouting;
     routerRef.current = router;
-  }, [isReadyForNotificationRouting, router]);
+    refreshNotificationsRef.current = refreshNotifications;
+  }, [isReadyForNotificationRouting, router, refreshNotifications]);
+
+  // Sinkronkan ExponentPushToken secara diam-diam jika user sudah mengizinkan notifikasi
+  useEffect(() => {
+    if (Platform.OS === "web" || !user?.email) return;
+    void syncExistingPushTokenIfGranted(user.email, user.id);
+  }, [user?.id, user?.email]);
 
   const handledResponseKeysRef = useRef<Set<string>>(new Set());
   const pendingResponseRef = useRef<Notifications.NotificationResponse | null>(
@@ -123,6 +138,7 @@ function RouteGuard({ children }: { children: React.ReactNode }) {
             "Notifikasi diterima di foreground:",
             notification.request.content
           );
+          void refreshNotificationsRef.current();
         }
       );
 
