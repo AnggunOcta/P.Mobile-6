@@ -24,6 +24,8 @@ import MediaPreviewModal, {
 import { useAuth } from "../../context/AuthContext";
 import { useNotifications } from "../../context/NotificationContext";
 import {
+  buildPrivateChatKey,
+  parseChatThreadKey,
   usePlatform,
   type ChatMessage,
   type SharedLocation,
@@ -78,7 +80,7 @@ export default function ChatItemScreen() {
     role?: string;
   }>();
 
-  const key = itemId || "general";
+  const rawParamKey = itemId || "general";
   const currentUserEmail = user?.email || "pengguna@sewakuy.id";
   const normalizedCurrentEmail = currentUserEmail.trim().toLowerCase();
   const currentUserName =
@@ -94,14 +96,66 @@ export default function ChatItemScreen() {
     attachConditionVideo,
   } = usePlatform();
   const { markChatNotificationsAsRead } = useNotifications();
+
+  const parsedThread = useMemo(
+    () => parseChatThreadKey(rawParamKey),
+    [rawParamKey]
+  );
+  const baseItemId = parsedThread.baseItemId || "general";
+
   const ownerListing = useMemo(
-    () => myListings.find((listing) => listing.id === key),
-    [myListings, key]
+    () => myListings.find((listing) => listing.id === baseItemId),
+    [myListings, baseItemId]
   );
+  const normalizedOwnerEmail =
+    ownerListing?.ownerEmail.trim().toLowerCase() ?? "";
   const isListingOwner = Boolean(
-    ownerListing &&
-      ownerListing.ownerEmail.trim().toLowerCase() === normalizedCurrentEmail
+    ownerListing && normalizedOwnerEmail === normalizedCurrentEmail
   );
+
+  // Kunci ruang chat privat 1-on-1: hanya Pemilik Barang + Penyewa terkait yang bisa mengakses
+  const key = useMemo(() => {
+    if (parsedThread.renterEmail) {
+      const isAuthorized =
+        isListingOwner || parsedThread.renterEmail === normalizedCurrentEmail;
+      if (isAuthorized) {
+        return buildPrivateChatKey(baseItemId, parsedThread.renterEmail);
+      }
+      // Pihak ke-3 tidak boleh melihat chat orang lain -> arahkan ke ruang privat miliknya sendiri
+      return buildPrivateChatKey(baseItemId, normalizedCurrentEmail);
+    }
+
+    // Kompatibilitas ruang lama (tanpa ::renterEmail): hanya untuk pemilik atau peserta asli yang pernah kirim pesan di situ
+    if (isListingOwner) {
+      return baseItemId;
+    }
+
+    const legacyMessages = chatsByItem[baseItemId] ?? [];
+    const hasLegacyParticipation =
+      Boolean(normalizedCurrentEmail) &&
+      legacyMessages.some(
+        (m) => m.senderEmail.trim().toLowerCase() === normalizedCurrentEmail
+      );
+
+    if (hasLegacyParticipation) {
+      return baseItemId;
+    }
+
+    // Penyewa baru selalu masuk ke ruang privat <itemId>::<emailPenyewa> agar tidak melihat chat penyewa lain
+    return buildPrivateChatKey(baseItemId, normalizedCurrentEmail);
+  }, [
+    parsedThread.renterEmail,
+    baseItemId,
+    isListingOwner,
+    normalizedCurrentEmail,
+    chatsByItem,
+  ]);
+
+  const activeRenterEmail = useMemo(
+    () => parseChatThreadKey(key).renterEmail,
+    [key]
+  );
+
   const mySenderRole: "renter" | "owner" =
     role === "owner" || isListingOwner ? "owner" : "renter";
   const [draft, setDraft] = useState("");
@@ -159,7 +213,23 @@ export default function ChatItemScreen() {
   }, [key, fetchChatMessages]);
 
   const messages = useMemo<ChatMessage[]>(() => {
-    const stored = chatsByItem[key] ?? [];
+    const rawStored = chatsByItem[key] ?? [];
+    const stored = rawStored.filter((msg) => {
+      const sender = msg.senderEmail.trim().toLowerCase();
+      if (sender === "system@sewakuy.id") return true;
+      if (sender === normalizedCurrentEmail) return true;
+      if (activeRenterEmail) {
+        if (isListingOwner) return sender === activeRenterEmail;
+        if (normalizedCurrentEmail === activeRenterEmail) {
+          return !normalizedOwnerEmail || sender === normalizedOwnerEmail;
+        }
+        return false;
+      }
+      if (isListingOwner) return true;
+      // Ruang legacy hanya tampilkan pesan dari pemilik barang jika user ini peserta asli
+      return Boolean(normalizedOwnerEmail) && sender === normalizedOwnerEmail;
+    });
+
     if (stored.length > 0) return stored;
     return [
       {
@@ -168,11 +238,22 @@ export default function ChatItemScreen() {
         senderEmail: "system@sewakuy.id",
         senderName: "Sewakuy Chat",
         senderRole: "owner",
-        text: `Mulai obrolan untuk ${itemName ?? "barang ini"} (area ${area ?? "Malang"}). Kamu bisa kirim teks, shareloc, foto, atau video kondisi langsung di sini.`,
+        text: `Mulai obrolan privat untuk ${itemName ?? ownerListing?.name ?? "barang ini"} (area ${area ?? ownerListing?.pickupLocation ?? "Malang"}). Percakapan ini hanya dapat dilihat oleh kamu dan lawan bicaramu.`,
         createdAt: new Date().toISOString(),
       },
     ];
-  }, [chatsByItem, key, itemName, area]);
+  }, [
+    chatsByItem,
+    key,
+    normalizedCurrentEmail,
+    activeRenterEmail,
+    isListingOwner,
+    normalizedOwnerEmail,
+    itemName,
+    ownerListing?.name,
+    area,
+    ownerListing?.pickupLocation,
+  ]);
 
   const showAlert = (title: string, message: string) => {
     if (Platform.OS === "web") {
@@ -195,6 +276,17 @@ export default function ChatItemScreen() {
       };
     }
 
+    if (
+      isListingOwner &&
+      activeRenterEmail &&
+      activeRenterEmail !== normalizedCurrentEmail
+    ) {
+      return {
+        email: activeRenterEmail,
+        recipientRole: "renter",
+      };
+    }
+
     const stored = chatsByItem[key] ?? [];
     for (let idx = stored.length - 1; idx >= 0; idx -= 1) {
       const candidateEmail = stored[idx].senderEmail?.trim().toLowerCase();
@@ -213,7 +305,7 @@ export default function ChatItemScreen() {
     if (isListingOwner) {
       const matchingOrder = Object.values(orderExtras).find(
         (extra) =>
-          extra.itemId === key &&
+          extra.itemId === baseItemId &&
           extra.renterEmail.trim().toLowerCase() !== normalizedCurrentEmail
       );
       if (matchingOrder) {
@@ -228,8 +320,10 @@ export default function ChatItemScreen() {
   }, [
     ownerListing,
     isListingOwner,
+    activeRenterEmail,
     chatsByItem,
     key,
+    baseItemId,
     normalizedCurrentEmail,
     orderExtras,
   ]);

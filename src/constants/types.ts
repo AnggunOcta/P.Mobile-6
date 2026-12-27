@@ -45,6 +45,8 @@ export interface RentalItem {
   address?: string;
   latitude?: number;
   longitude?: number;
+  storeName?: string;
+  storeEmail?: string;
   imageSeed: string;
   imageUrl?: string;
   badge?: string; // opsional

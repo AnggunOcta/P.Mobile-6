@@ -11,7 +11,6 @@ import {
 } from "react-native";
 import { AuthProvider, useAuth } from "../context/AuthContext";
 import { CartProvider } from "../context/CartContext";
-import { FavoriteProvider } from "../context/FavoriteContext";
 import {
   NotificationProvider,
   useNotifications,
@@ -70,7 +69,8 @@ function RouteGuard({ children }: { children: React.ReactNode }) {
         (!secondSegment ||
           secondSegment === "index" ||
           secondSegment === "explore")) ||
-      firstSegment === "item";
+      firstSegment === "item" ||
+      firstSegment === "owner";
     const isAdminRoute =
       firstSegment === "admin-panel" ||
       (firstSegment === "(tabs)" && secondSegment === "admin");
@@ -80,7 +80,6 @@ function RouteGuard({ children }: { children: React.ReactNode }) {
         secondSegment === "index" ||
         secondSegment === "sewa-saya" ||
         secondSegment === "keranjang" ||
-        secondSegment === "disukai" ||
         secondSegment === "explore");
 
     if (!user && !inAuthGroup && !isPublicCatalog) {
@@ -214,9 +213,8 @@ export default function RootLayout() {
   return (
     <AuthProvider>
       <RentalProvider>
-        <FavoriteProvider>
-          <CartProvider>
-            <ProfileMediaProvider>
+        <CartProvider>
+          <ProfileMediaProvider>
               <NotificationProvider>
                 <PlatformProvider>
                   <RouteGuard>
@@ -225,6 +223,10 @@ export default function RootLayout() {
                       <Stack.Screen name="(auth)" options={{ headerShown: false }} />
                       <Stack.Screen
                         name="item/[id]"
+                        options={{ headerShown: false }}
+                      />
+                      <Stack.Screen
+                        name="owner/[ownerKey]"
                         options={{ headerShown: false }}
                       />
                       <Stack.Screen
@@ -264,9 +266,8 @@ export default function RootLayout() {
                   </RouteGuard>
                 </PlatformProvider>
               </NotificationProvider>
-            </ProfileMediaProvider>
-          </CartProvider>
-        </FavoriteProvider>
+          </ProfileMediaProvider>
+        </CartProvider>
       </RentalProvider>
     </AuthProvider>
   );

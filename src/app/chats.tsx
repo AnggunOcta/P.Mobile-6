@@ -16,7 +16,11 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { items as catalogItems } from "../constants/data";
 import { useAuth } from "../context/AuthContext";
 import { useNotifications } from "../context/NotificationContext";
-import { usePlatform, type ChatMessage } from "../context/PlatformContext";
+import {
+  parseChatThreadKey,
+  usePlatform,
+  type ChatMessage,
+} from "../context/PlatformContext";
 import { colors } from "../theme/styles";
 
 type ChatThreadSummary = {
@@ -104,42 +108,55 @@ export default function ChatInboxScreen() {
   );
 
   const threads = useMemo<ChatThreadSummary[]>(() => {
-    const itemIds = new Set<string>();
+    const threadKeys = new Set<string>();
 
-    // 1. Kumpulkan semua itemId dari riwayat chat lokal/Supabase yang melibatkan user ini
-    Object.entries(chatsByItem).forEach(([itemId, msgs]) => {
+    // 1. Kumpulkan hanya percakapan privat yang melibatkan user ini (Pemilik Barang atau Penyewa terkait)
+    Object.entries(chatsByItem).forEach(([threadKey, msgs]) => {
       if (!Array.isArray(msgs) || msgs.length === 0) return;
-      const listing = myListings.find((l) => l.id === itemId);
+      const { baseItemId, renterEmail: threadRenterEmail } =
+        parseChatThreadKey(threadKey);
+      const listing = myListings.find((l) => l.id === baseItemId);
       const isOwnerOfItem =
         Boolean(listing) &&
         Boolean(normalizedEmail) &&
         listing?.ownerEmail.trim().toLowerCase() === normalizedEmail;
+
+      if (threadRenterEmail) {
+        // Ruang privat 1-on-1: hanya boleh muncul untuk pemilik barang ATAU penyewa pemilik thread
+        if (isOwnerOfItem || threadRenterEmail === normalizedEmail) {
+          threadKeys.add(threadKey);
+        }
+        return;
+      }
+
+      // Ruang legacy (tanpa ::renterEmail): hanya untuk pemilik barang atau pengirim asli
       const hasParticipated =
         Boolean(normalizedEmail) &&
         msgs.some(
           (m) => m.senderEmail.trim().toLowerCase() === normalizedEmail
         );
-
       if (isOwnerOfItem || hasParticipated) {
-        itemIds.add(itemId);
+        threadKeys.add(threadKey);
       }
     });
 
-    // 2. Sertakan juga thread yang datang dari notifikasi chat masuk
+    // 2. Sertakan juga thread yang datang dari notifikasi chat masuk untuk user ini
     notifications.forEach((notif) => {
       if (notif.type === "chat_message" && notif.itemId) {
-        itemIds.add(notif.itemId);
+        threadKeys.add(notif.itemId);
       }
     });
 
     const summaries: ChatThreadSummary[] = [];
 
-    itemIds.forEach((itemId) => {
-      const msgs = chatsByItem[itemId] ?? [];
-      const listing = myListings.find((l) => l.id === itemId);
-      const catalogMatch = catalogItems.find((i) => i.id === itemId);
+    threadKeys.forEach((threadKey) => {
+      const { baseItemId, renterEmail: threadRenterEmail } =
+        parseChatThreadKey(threadKey);
+      const msgs = chatsByItem[threadKey] ?? [];
+      const listing = myListings.find((l) => l.id === baseItemId);
+      const catalogMatch = catalogItems.find((i) => i.id === baseItemId);
       const itemNotifs = notifications.filter(
-        (n) => n.type === "chat_message" && n.itemId === itemId
+        (n) => n.type === "chat_message" && n.itemId === threadKey
       );
       const unreadForItem = itemNotifs.filter((n) => !n.isRead).length;
 
@@ -157,18 +174,22 @@ export default function ChatInboxScreen() {
         .find(
           (m) =>
             m.senderEmail.trim().toLowerCase() !== normalizedEmail &&
+            m.senderEmail.trim().toLowerCase() !== "system@sewakuy.id" &&
             m.senderName.trim().length > 0
         );
 
       const counterpartName =
         otherMessage?.senderName ||
         latestNotif?.renterName ||
+        (isOwnerOfItem && threadRenterEmail
+          ? threadRenterEmail.split("@")[0]
+          : undefined) ||
         (!isOwnerOfItem ? listing?.ownerName : undefined) ||
         (isOwnerOfItem ? "Calon Penyewa" : "Pemilik Barang");
 
       const counterpartEmail =
         otherMessage?.senderEmail ||
-        (!isOwnerOfItem ? listing?.ownerEmail : undefined);
+        (isOwnerOfItem ? threadRenterEmail : listing?.ownerEmail);
 
       const itemName =
         listing?.name ||
@@ -196,7 +217,7 @@ export default function ChatInboxScreen() {
         new Date().toISOString();
 
       summaries.push({
-        itemId,
+        itemId: threadKey,
         itemName,
         area,
         imageUri,

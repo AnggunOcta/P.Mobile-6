@@ -6,6 +6,7 @@ export async function openLocationInMaps(params: {
   latitude?: number;
   longitude?: number;
   address?: string | null;
+  preferAddress?: boolean;
 }): Promise<boolean> {
   const hasCoords =
     typeof params.latitude === "number" &&
@@ -13,9 +14,13 @@ export async function openLocationInMaps(params: {
     Number.isFinite(params.latitude) &&
     Number.isFinite(params.longitude);
 
-  const query = hasCoords
-    ? `${params.latitude},${params.longitude}`
-    : (params.address?.trim() || "Malang, Jawa Timur");
+  const cleanAddr = params.address?.trim();
+  const query =
+    params.preferAddress && cleanAddr
+      ? cleanAddr
+      : hasCoords
+        ? `${params.latitude},${params.longitude}`
+        : cleanAddr || "Malang, Jawa Timur";
 
   const encoded = encodeURIComponent(query);
   const url = `https://www.google.com/maps/search/?api=1&query=${encoded}`;
@@ -63,6 +68,9 @@ export const LOCATION_AREAS: Record<string, string[]> = {
   Malang: [
     "tlogomas",
     "dinoyo",
+    "soekarno hatta",
+    "merjosari",
+    "tulusrejo",
     "sumbersari",
     "oro-oro dowo",
     "rampal",

@@ -25,9 +25,9 @@ import { fetchExternalRentalItem } from "../../constants/externalApi";
 import type { CategoryId, RentalItem } from "../../constants/types";
 import { useAuth } from "../../context/AuthContext";
 import { useCart } from "../../context/CartContext";
-import { useFavorites } from "../../context/FavoriteContext";
 import { useNotifications } from "../../context/NotificationContext";
 import {
+  buildPrivateChatKey,
   generateOrderKey,
   generateReceiptNumber,
   usePlatform,
@@ -100,11 +100,26 @@ const REPORT_REASONS = [
   "Indikasi pelanggaran / penipuan",
 ];
 
+function buildOsmMapTileUrls(
+  latitude: number,
+  longitude: number,
+  zoom = 15
+): string[] {
+  const n = 2 ** zoom;
+  const xTile = Math.floor(((longitude + 180) / 360) * n);
+  const latRad = (latitude * Math.PI) / 180;
+  const yTile = Math.floor(
+    ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n
+  );
+  return [xTile - 1, xTile, xTile + 1].map(
+    (x) => `https://tile.openstreetmap.org/${zoom}/${x}/${yTile}.png`
+  );
+}
+
 export default function ItemDetail() {
   const router = useRouter();
   const { user } = useAuth();
   const { addOrder } = useRentals();
-  const { isFavorite, toggleFavorite } = useFavorites();
   const { addRentalNotification, notifications, refreshNotifications } =
     useNotifications();
   const { addToCart } = useCart();
@@ -112,6 +127,7 @@ export default function ItemDetail() {
     myListings,
     approvedListingRentalItems,
     orderExtras,
+    ownerReviews,
     isCurrentUserBlocked,
     applyItemDiscount,
     saveOrderExtra,
@@ -810,20 +826,6 @@ export default function ItemDetail() {
               <Ionicons name="arrow-back" size={24} color={colors.text} />
             </Pressable>
           ),
-          headerRight: isOwner
-            ? undefined
-            : () => {
-                const isFav = isFavorite(item.id);
-                return (
-                  <Pressable onPress={() => toggleFavorite(item)}>
-                    <Ionicons
-                      name={isFav ? "heart" : "heart-outline"}
-                      size={24}
-                      color={isFav ? "#ef4444" : colors.text}
-                    />
-                  </Pressable>
-                );
-              },
         }}
       />
 
@@ -903,42 +905,310 @@ export default function ItemDetail() {
             <Text style={styles.priceUnit}>/hari</Text>
           </Text>
 
-          {/* Klik Lokasi Barang -> Buka Google Maps Otomatis */}
-          <TouchableOpacity
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 10,
-              marginTop: 10,
-              backgroundColor: "#fff7ed",
-              borderWidth: 1,
-              borderColor: "#fed7aa",
-              borderRadius: 14,
-              paddingHorizontal: 12,
-              paddingVertical: 10,
-            }}
-            onPress={() =>
-              void openLocationInMaps({
-                latitude: item.latitude,
-                longitude: item.longitude,
-                address: item.address ?? getItemLocationLabel(item) ?? item.area,
-              })
-            }
-            activeOpacity={0.85}
-          >
-            <Ionicons name="location" size={20} color="#dc2626" />
-            <View style={{ flex: 1 }}>
-              <Text
-                style={{ fontSize: 12, fontWeight: "700", color: colors.text }}
-                numberOfLines={2}
-              >
-                {item.address ?? getItemLocationLabel(item) ?? "Lokasi Pemilik Barang"}
-              </Text>
-              <Text style={{ fontSize: 11, fontWeight: "700", color: colors.indigo }}>
-                Ketuk untuk buka Google Maps otomatis →
-              </Text>
-            </View>
-          </TouchableOpacity>
+          {/* Lokasi Barang + Preview Peta (Maps) Interaktif */}
+          {(() => {
+            const locationText =
+              item.address ??
+              getItemLocationLabel(item) ??
+              item.area ??
+              "Malang, Jawa Timur";
+            const mapLat =
+              typeof item.latitude === "number" ? item.latitude : -7.9438;
+            const mapLng =
+              typeof item.longitude === "number" ? item.longitude : 112.6164;
+            const hasExactCoords =
+              typeof item.latitude === "number" &&
+              typeof item.longitude === "number";
+            const tileUrls = buildOsmMapTileUrls(mapLat, mapLng, 15);
+
+            const itemOwnerEmail = (
+              ownerListing?.ownerEmail ??
+              item.storeEmail ??
+              "official@sewakuy.id"
+            )
+              .trim()
+              .toLowerCase();
+            const itemOwnerName =
+              ownerListing?.ownerName ??
+              item.storeName ??
+              "Mitra Sewakuy Official";
+            const itemOwnerProductCount = ownerListing
+              ? myListings.filter(
+                  (l) =>
+                    l.status === "approved" &&
+                    l.ownerEmail.trim().toLowerCase() === itemOwnerEmail
+                ).length
+              : item.storeEmail
+                ? items.filter(
+                    (p) =>
+                      p.storeEmail?.trim().toLowerCase() === itemOwnerEmail
+                  ).length
+                : items.length;
+            const matchingOwnerReviews = ownerReviews.filter(
+              (r) => r.ownerEmail.trim().toLowerCase() === itemOwnerEmail
+            );
+            const itemOwnerRating =
+              matchingOwnerReviews.length > 0
+                ? matchingOwnerReviews.reduce((s, r) => s + r.rating, 0) /
+                  matchingOwnerReviews.length
+                : item.rating;
+
+            return (
+              <View style={{ marginTop: 12, gap: 12 }}>
+                {/* Kartu Lokasi & Preview Maps */}
+                <TouchableOpacity
+                  style={{
+                    backgroundColor: colors.card,
+                    borderWidth: 1,
+                    borderColor: "#fed7aa",
+                    borderRadius: 18,
+                    overflow: "hidden",
+                  }}
+                  onPress={() =>
+                    void openLocationInMaps({
+                      latitude: item.latitude,
+                      longitude: item.longitude,
+                      address: locationText,
+                      preferAddress: Boolean(!ownerListing && item.storeName),
+                    })
+                  }
+                  activeOpacity={0.9}
+                >
+                  <View
+                    style={{
+                      height: 138,
+                      backgroundColor: "#e2e8f0",
+                      position: "relative",
+                      overflow: "hidden",
+                    }}
+                  >
+                    <View style={{ flexDirection: "row", flex: 1 }}>
+                      {tileUrls.map((tileUri) => (
+                        <Image
+                          key={tileUri}
+                          source={{ uri: tileUri }}
+                          style={{ flex: 1, height: "100%" }}
+                          resizeMode="cover"
+                        />
+                      ))}
+                    </View>
+                    <View
+                      style={{
+                        position: "absolute",
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <View
+                        style={{
+                          width: 36,
+                          height: 36,
+                          borderRadius: 18,
+                          backgroundColor: "rgba(220,38,38,0.22)",
+                          alignItems: "center",
+                          justifyContent: "center",
+                        }}
+                      >
+                        <Ionicons name="location" size={26} color="#dc2626" />
+                      </View>
+                    </View>
+                    <View
+                      style={{
+                        position: "absolute",
+                        top: 10,
+                        left: 10,
+                        backgroundColor: "rgba(15,23,42,0.82)",
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 999,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 5,
+                      }}
+                    >
+                      <Ionicons name="map-outline" size={13} color="#93c5fd" />
+                      <Text
+                        style={{
+                          color: "#ffffff",
+                          fontSize: 11,
+                          fontWeight: "700",
+                        }}
+                      >
+                        Peta Lokasi Barang
+                      </Text>
+                    </View>
+                    <View
+                      style={{
+                        position: "absolute",
+                        bottom: 10,
+                        right: 10,
+                        backgroundColor: "#1d4ed8",
+                        paddingHorizontal: 11,
+                        paddingVertical: 6,
+                        borderRadius: 999,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 5,
+                      }}
+                    >
+                      <Ionicons name="navigate" size={12} color="#ffffff" />
+                      <Text
+                        style={{
+                          color: "#ffffff",
+                          fontSize: 11,
+                          fontWeight: "800",
+                        }}
+                      >
+                        Buka Google Maps
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 10,
+                      paddingHorizontal: 12,
+                      paddingVertical: 11,
+                      backgroundColor: "#fff7ed",
+                    }}
+                  >
+                    <Ionicons name="location" size={20} color="#dc2626" />
+                    <View style={{ flex: 1 }}>
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: "800",
+                          color: colors.text,
+                        }}
+                        numberOfLines={2}
+                      >
+                        {locationText}
+                      </Text>
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          fontWeight: "600",
+                          color: colors.muted,
+                          marginTop: 2,
+                        }}
+                      >
+                        {hasExactCoords
+                          ? `Koordinat: ${mapLat.toFixed(4)}, ${mapLng.toFixed(4)} • Ketuk buka Maps`
+                          : "Ketuk peta untuk arah lokasi di Google Maps →"}
+                      </Text>
+                    </View>
+                  </View>
+                </TouchableOpacity>
+
+                {/* Kartu Akun Pemilik Barang (Klik -> Produk & Penilaian / Rating) */}
+                <TouchableOpacity
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 12,
+                    backgroundColor: colors.card,
+                    borderWidth: 1,
+                    borderColor: "#e2e8f0",
+                    borderRadius: 18,
+                    padding: 13,
+                  }}
+                  activeOpacity={0.85}
+                  onPress={() =>
+                    router.push({
+                      pathname: "/owner/[ownerKey]",
+                      params: {
+                        ownerKey: itemOwnerEmail,
+                        ownerName: itemOwnerName,
+                        location: locationText,
+                        fromItemId: item.id,
+                        fromItemName: item.name,
+                      },
+                    })
+                  }
+                >
+                  <View
+                    style={{
+                      width: 46,
+                      height: 46,
+                      borderRadius: 23,
+                      backgroundColor: "#fde8c4",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 19,
+                        fontWeight: "800",
+                        color: colors.primary,
+                      }}
+                    >
+                      {itemOwnerName.charAt(0).toUpperCase()}
+                    </Text>
+                  </View>
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 4,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 14,
+                          fontWeight: "800",
+                          color: colors.text,
+                        }}
+                        numberOfLines={1}
+                      >
+                        {itemOwnerName}
+                      </Text>
+                      <Ionicons
+                        name="checkmark-circle"
+                        size={15}
+                        color="#1d4ed8"
+                      />
+                    </View>
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        color: colors.muted,
+                        fontWeight: "600",
+                      }}
+                    >
+                      ★ {itemOwnerRating.toFixed(1)} ({matchingOwnerReviews.length}{" "}
+                      penilaian) • {itemOwnerProductCount} produk
+                    </Text>
+                  </View>
+                  <View
+                    style={{
+                      backgroundColor: "#eef2ff",
+                      paddingHorizontal: 10,
+                      paddingVertical: 6,
+                      borderRadius: 10,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: "800",
+                        color: colors.indigo,
+                      }}
+                    >
+                      Lihat Akun ›
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              </View>
+            );
+          })()}
 
           {/* Fitur 3 & 7: Khusus Penyewa = Chat Pemilik + Laporkan; Khusus Pemilik = Mode Kelola Barang */}
           {!isOwner ? (
@@ -961,7 +1231,10 @@ export default function ItemDetail() {
                   router.push({
                     pathname: "/chat/[itemId]",
                     params: {
-                      itemId: item.id,
+                      itemId: buildPrivateChatKey(
+                        item.id,
+                        normalizedUserEmail
+                      ),
                       itemName: item.name,
                       area: item.area ?? "Malang",
                     },
@@ -1241,17 +1514,7 @@ export default function ItemDetail() {
                   paddingVertical: 13,
                   borderRadius: 14,
                 }}
-                onPress={() =>
-                  router.push({
-                    pathname: "/chat/[itemId]",
-                    params: {
-                      itemId: item.id,
-                      itemName: item.name,
-                      area: ownerListing.pickupLocation || item.area || "Malang",
-                      role: "owner",
-                    },
-                  })
-                }
+                onPress={() => router.push("/chats")}
                 activeOpacity={0.85}
               >
                 <Ionicons

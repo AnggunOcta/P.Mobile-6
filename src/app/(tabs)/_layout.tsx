@@ -83,20 +83,6 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
-        name="disukai"
-        options={{
-          title: "Favorite",
-          href: isAdmin ? null : undefined,
-          tabBarIcon: ({ focused }) => (
-            <Ionicons
-              name={focused ? "heart" : "heart-outline"}
-              size={23}
-              color={focused ? activeColor : inactiveColor}
-            />
-          ),
-        }}
-      />
-      <Tabs.Screen
         name="admin"
         options={{
           title: "Dashboard",

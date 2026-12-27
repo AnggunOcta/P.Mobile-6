@@ -110,6 +110,18 @@ export type UserReport = {
 
 export type ManagedUserAccount = UserProfile;
 
+export type OwnerReview = {
+  id: string;
+  ownerEmail: string;
+  itemId?: string;
+  itemName?: string;
+  reviewerName: string;
+  reviewerEmail: string;
+  rating: number;
+  comment: string;
+  createdAt: string;
+};
+
 type PersistedPlatformState = {
   myListings: OwnerListing[];
   verifications: KtpVerification[];
@@ -118,6 +130,7 @@ type PersistedPlatformState = {
   reports: UserReport[];
   managedUsers: UserProfile[];
   itemDiscounts: Record<string, number>;
+  ownerReviews: OwnerReview[];
 };
 
 const STORAGE_KEY = "sewakuy_platform_state_v2";
@@ -232,6 +245,117 @@ const INITIAL_ORDER_EXTRAS: Record<string, OrderExtra> = {
   },
 };
 
+const INITIAL_REVIEWS: OwnerReview[] = [
+  {
+    id: "rev-1",
+    ownerEmail: "pengguna@sewakuy.id",
+    itemId: "own-1",
+    itemName: "Kamera Fujifilm X-T30 II + Lensa Kit",
+    reviewerName: "Raka Pratama",
+    reviewerEmail: "raka.pratama@mail.com",
+    rating: 5,
+    comment:
+      "Barang mulus banget sesuai foto, respon pemilik cepat dan lokasi pengambilan mudah dicari!",
+    createdAt: "2026-12-22T14:20:00.000Z",
+  },
+  {
+    id: "rev-2",
+    ownerEmail: "pengguna@sewakuy.id",
+    itemId: "own-2",
+    itemName: "Tenda Dome Kapasitas 4 Orang + Matras",
+    reviewerName: "Dina Putri",
+    reviewerEmail: "dina.putri@mail.com",
+    rating: 5,
+    comment:
+      "Tenda bersih, lengkap dengan matras & pasak. Pemilik ramah dan sangat membantu saat serah terima.",
+    createdAt: "2026-12-24T09:10:00.000Z",
+  },
+  {
+    id: "rev-swandudes-1",
+    ownerEmail: "swandudes.camera@sewakuy.id",
+    itemId: "e1",
+    itemName: "Kamera Sony A7 III",
+    reviewerName: "Raka Pratama",
+    reviewerEmail: "raka.pratama@mail.com",
+    rating: 5,
+    comment:
+      "Sewa Sony A7 III di Swandudes Suhat selalu memuaskan! Sensor bersih, baterai penuh, dan admin sangat ramah.",
+    createdAt: "2026-12-23T16:45:00.000Z",
+  },
+  {
+    id: "rev-swandudes-2",
+    ownerEmail: "swandudes.camera@sewakuy.id",
+    itemId: "m1",
+    itemName: "Canon EOS M50 Mark II",
+    reviewerName: "Nadia Aulia",
+    reviewerEmail: "nadia@mail.com",
+    rating: 5,
+    comment:
+      "Lokasi di Griya Shanta Suhat gampang banget dicari di Maps. Unit kamera lengkap sama charger & tas.",
+    createdAt: "2026-12-24T11:15:00.000Z",
+  },
+  {
+    id: "rev-bhinneka-1",
+    ownerEmail: "bhinneka.outdoor@sewakuy.id",
+    itemId: "o1",
+    itemName: "Tenda Dome 4 Orang",
+    reviewerName: "Dina Putri",
+    reviewerEmail: "dina.putri@mail.com",
+    rating: 5,
+    comment:
+      "Alat camping di Bhinneka Outdoor Merjosari bersih dan tidak bau apek. Pas banget buat naik ke Panderman!",
+    createdAt: "2026-12-23T08:30:00.000Z",
+  },
+  {
+    id: "rev-parvati-1",
+    ownerEmail: "parvati.attire@sewakuy.id",
+    itemId: "m5",
+    itemName: "Kebaya Modern & Beskap Jawa",
+    reviewerName: "Salsa Azzahra",
+    reviewerEmail: "salsa@mail.com",
+    rating: 5,
+    comment:
+      "Kebaya di Parvati Attire Tlogomas wangi, payet rapi, dan dekat banget dari kampus UMM!",
+    createdAt: "2026-12-24T13:40:00.000Z",
+  },
+  {
+    id: "rev-ewardrobe-1",
+    ownerEmail: "ewardrobe.malang@sewakuy.id",
+    itemId: "f1",
+    itemName: "Jas Formal Pria",
+    reviewerName: "Fajar Nugroho",
+    reviewerEmail: "fajar@mail.com",
+    rating: 5,
+    comment:
+      "Jas wisuda di Ewardrobe pas di badan, setrika licin, dan bisa fitting dulu sebelum ambil.",
+    createdAt: "2026-12-22T17:10:00.000Z",
+  },
+  {
+    id: "rev-softmedia-1",
+    ownerEmail: "softmedia.malang@sewakuy.id",
+    itemId: "e5",
+    itemName: "Proyektor Epson Full HD",
+    reviewerName: "Bima Sakti",
+    reviewerEmail: "bima@mail.com",
+    rating: 5,
+    comment:
+      "Proyektor & sound system dari Softmedia Merjosari terang banget buat acara seminar kampus.",
+    createdAt: "2026-12-24T10:05:00.000Z",
+  },
+  {
+    id: "rev-perkap-1",
+    ownerEmail: "perkap.malang@sewakuy.id",
+    itemId: "p5",
+    itemName: "HT (Handy Talky)",
+    reviewerName: "Ayu Lestari",
+    reviewerEmail: "ayu@mail.com",
+    rating: 5,
+    comment:
+      "Langganan sewa HT panitia di Perkap.com Lowokwaru, sinyal jernih, baterai awet seharian, harga mahasiswa!",
+    createdAt: "2026-12-23T19:00:00.000Z",
+  },
+];
+
 const DEFAULT_STATE: PersistedPlatformState = {
   myListings: INITIAL_LISTINGS,
   verifications: INITIAL_VERIFICATIONS,
@@ -240,6 +364,7 @@ const DEFAULT_STATE: PersistedPlatformState = {
   reports: INITIAL_REPORTS,
   managedUsers: INITIAL_USERS,
   itemDiscounts: {},
+  ownerReviews: INITIAL_REVIEWS,
 };
 
 type AddOwnerListingInput = {
@@ -492,6 +617,45 @@ export type AddListingResult = {
   error?: string;
 };
 
+export const CHAT_THREAD_DELIMITER = "::";
+
+export function buildPrivateChatKey(
+  baseItemId: string,
+  renterEmail: string
+): string {
+  const cleanItem = baseItemId.split(CHAT_THREAD_DELIMITER)[0].trim();
+  const cleanRenter = renterEmail.trim().toLowerCase();
+  if (!cleanRenter || cleanRenter === "pengguna@sewakuy.id") {
+    return cleanItem;
+  }
+  return `${cleanItem}${CHAT_THREAD_DELIMITER}${cleanRenter}`;
+}
+
+export function parseChatThreadKey(threadKey: string): {
+  baseItemId: string;
+  renterEmail?: string;
+} {
+  let decoded = threadKey;
+  try {
+    decoded = decodeURIComponent(threadKey);
+  } catch {
+    decoded = threadKey;
+  }
+  const idx = decoded.indexOf(CHAT_THREAD_DELIMITER);
+  if (idx === -1) {
+    return { baseItemId: decoded.trim() };
+  }
+  const baseItemId = decoded.slice(0, idx).trim();
+  const renterEmail = decoded
+    .slice(idx + CHAT_THREAD_DELIMITER.length)
+    .trim()
+    .toLowerCase();
+  return {
+    baseItemId,
+    renterEmail: renterEmail || undefined,
+  };
+}
+
 type PlatformContextValue = {
   myListings: OwnerListing[];
   myOwnListings: OwnerListing[];
@@ -508,6 +672,14 @@ type PlatformContextValue = {
   reports: UserReport[];
   managedUsers: ManagedUserAccount[];
   itemDiscounts: Record<string, number>;
+  ownerReviews: OwnerReview[];
+  addOwnerReview: (input: {
+    ownerEmail: string;
+    itemId?: string;
+    itemName?: string;
+    rating: number;
+    comment: string;
+  }) => void;
   applyItemDiscount: (item: RentalItem) => RentalItem;
   setItemDiscount: (itemId: string, discountPercent: number) => void;
   addOwnerListing: (input: AddOwnerListingInput) => Promise<AddListingResult>;
@@ -722,6 +894,15 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
               ? stored.managedUsers
               : INITIAL_USERS,
           itemDiscounts: stored.itemDiscounts ?? {},
+          ownerReviews:
+            Array.isArray(stored.ownerReviews) && stored.ownerReviews.length > 0
+              ? [
+                  ...stored.ownerReviews,
+                  ...INITIAL_REVIEWS.filter(
+                    (seed) => !stored.ownerReviews.some((r) => r.id === seed.id)
+                  ),
+                ]
+              : INITIAL_REVIEWS,
         });
       })
       .finally(() => {
@@ -1573,6 +1754,36 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     [currentUserEmail, state.reports, updateState]
   );
 
+  const addOwnerReview = useCallback(
+    (input: {
+      ownerEmail: string;
+      itemId?: string;
+      itemName?: string;
+      rating: number;
+      comment: string;
+    }) => {
+      const cleanOwnerEmail = input.ownerEmail.trim().toLowerCase();
+      if (!cleanOwnerEmail) return;
+      const clampedRating = Math.min(5, Math.max(1, Math.round(input.rating)));
+      const review: OwnerReview = {
+        id: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        ownerEmail: cleanOwnerEmail,
+        itemId: input.itemId,
+        itemName: input.itemName,
+        reviewerName: currentUserName,
+        reviewerEmail: currentUserEmail,
+        rating: clampedRating,
+        comment: input.comment.trim(),
+        createdAt: new Date().toISOString(),
+      };
+      updateState((prev) => ({
+        ...prev,
+        ownerReviews: [review, ...prev.ownerReviews].slice(0, 60),
+      }));
+    },
+    [currentUserEmail, currentUserName, updateState]
+  );
+
   const setItemDiscount = useCallback(
     (itemId: string, discountPercent: number) => {
       const clamped = Math.min(80, Math.max(0, Math.round(discountPercent)));
@@ -1897,6 +2108,8 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       reports: state.reports,
       managedUsers,
       itemDiscounts: state.itemDiscounts,
+      ownerReviews: state.ownerReviews,
+      addOwnerReview,
       applyItemDiscount,
       setItemDiscount,
       addOwnerListing,
@@ -1929,6 +2142,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       currentUserAccount,
       isCurrentUserBlocked,
       managedUsers,
+      addOwnerReview,
       applyItemDiscount,
       setItemDiscount,
       addOwnerListing,

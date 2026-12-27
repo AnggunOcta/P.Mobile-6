@@ -25,6 +25,7 @@ import type { CategoryId } from "../../constants/types";
 import { useAuth } from "../../context/AuthContext";
 import { useNotifications } from "../../context/NotificationContext";
 import {
+  parseChatThreadKey,
   usePlatform,
   type ListingAvailability,
   type OwnerListing,
@@ -836,17 +837,7 @@ export default function Profil() {
                   <View style={styles.listingActionRow}>
                     <TouchableOpacity
                       style={styles.chatListingBtn}
-                      onPress={() =>
-                        router.push({
-                          pathname: "/chat/[itemId]",
-                          params: {
-                            itemId: item.id,
-                            itemName: item.name,
-                            area: item.pickupLocation,
-                            role: "owner",
-                          },
-                        })
-                      }
+                      onPress={() => router.push("/chats")}
                       activeOpacity={0.8}
                     >
                       <Ionicons
@@ -860,7 +851,9 @@ export default function Profil() {
                             (n) =>
                               !n.isRead &&
                               n.type === "chat_message" &&
-                              n.itemId === item.id
+                              Boolean(n.itemId) &&
+                              parseChatThreadKey(n.itemId ?? "").baseItemId ===
+                                item.id
                           ).length;
                           return unreadItemChats > 0
                             ? `Chat (${unreadItemChats})`

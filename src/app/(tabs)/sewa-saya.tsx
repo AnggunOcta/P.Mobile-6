@@ -13,7 +13,11 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { usePlatform } from "../../context/PlatformContext";
+import { useAuth } from "../../context/AuthContext";
+import {
+  buildPrivateChatKey,
+  usePlatform,
+} from "../../context/PlatformContext";
 import { useRentals, type RentalOrder } from "../../context/RentalContext";
 import { formatRupiah } from "../../constants/data";
 import {
@@ -28,6 +32,7 @@ const REMINDER_DELAY_SECONDS = 10;
 
 export default function SewaSaya() {
   const router = useRouter();
+  const { user } = useAuth();
   const { orders, isLoading, refreshOrders } = useRentals();
   const { getOrderExtra } = usePlatform();
   const [reminderIdsByOrder, setReminderIdsByOrder] = useState<
@@ -285,7 +290,10 @@ export default function SewaSaya() {
                       router.push({
                         pathname: "/chat/[itemId]",
                         params: {
-                          itemId: order.itemId || order.id,
+                          itemId: buildPrivateChatKey(
+                            order.itemId || order.id,
+                            user?.email ?? ""
+                          ),
                           itemName: order.name,
                           orderKey: orderExtra?.orderKey ?? order.id,
                         },
