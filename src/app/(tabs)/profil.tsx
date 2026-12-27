@@ -53,7 +53,11 @@ export default function Profil() {
   const { profilePhotoUri, setProfilePhotoUri } = useProfileMedia();
   const { notifications } = useNotifications();
   const {
+    myListings,
     myOwnListings,
+    verifications,
+    reports,
+    managedUsers,
     currentUserAccount,
     isCurrentUserBlocked,
     addOwnerListing,
@@ -422,6 +426,139 @@ export default function Profil() {
   const email = user?.email || "-";
   const initial = displayName.charAt(0).toUpperCase();
 
+  if (isAdmin) {
+    const pendingKtp = verifications.filter((v) => v.status === "pending").length;
+    const openReports = reports.filter((r) => r.status !== "resolved").length;
+
+    return (
+      <SafeAreaView style={styles.adminSafe} edges={["top"]}>
+        <ScrollView contentContainerStyle={styles.container}>
+          <View style={styles.adminProfileCard}>
+            <View style={styles.adminConsoleTag}>
+              <Ionicons name="shield-checkmark" size={13} color="#93c5fd" />
+              <Text style={styles.adminConsoleTagText}>ADMIN CONSOLE</Text>
+            </View>
+
+            <View style={styles.avatarWrapper}>
+              {profilePhotoUri ? (
+                <Image
+                  source={{ uri: profilePhotoUri }}
+                  style={[styles.avatarImage, { borderColor: "#60a5fa" }]}
+                />
+              ) : (
+                <View style={styles.adminAvatar}>
+                  <Text style={styles.adminAvatarText}>{initial}</Text>
+                </View>
+              )}
+              <TouchableOpacity
+                style={[styles.cameraMiniBadge, { backgroundColor: "#2563eb" }]}
+                onPress={() => router.push("/kamera-profil")}
+                activeOpacity={0.85}
+              >
+                <Ionicons name="camera" size={16} color="#fff" />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.adminName}>{displayName}</Text>
+            <Text style={styles.adminEmail}>{email}</Text>
+            <View style={styles.adminRoleChip}>
+              <Ionicons name="key-outline" size={13} color="#bfdbfe" />
+              <Text style={styles.adminRoleChipText}>
+                Administrator Platform Sewakuy
+              </Text>
+            </View>
+
+            <View style={styles.adminSummaryRow}>
+              <View style={styles.adminSummaryItem}>
+                <Text style={styles.adminSummaryValue}>{pendingKtp}</Text>
+                <Text style={styles.adminSummaryLabel}>KTP Pending</Text>
+              </View>
+              <View style={styles.adminSummaryItem}>
+                <Text style={styles.adminSummaryValue}>{myListings.length}</Text>
+                <Text style={styles.adminSummaryLabel}>Moderasi</Text>
+              </View>
+              <View style={styles.adminSummaryItem}>
+                <Text style={styles.adminSummaryValue}>{openReports}</Text>
+                <Text style={styles.adminSummaryLabel}>Laporan</Text>
+              </View>
+              <View style={styles.adminSummaryItem}>
+                <Text style={styles.adminSummaryValue}>
+                  {managedUsers.length}
+                </Text>
+                <Text style={styles.adminSummaryLabel}>Pengguna</Text>
+              </View>
+            </View>
+          </View>
+
+          <TouchableOpacity
+            style={styles.adminMenuBtn}
+            onPress={() => router.push("/(tabs)/admin")}
+            activeOpacity={0.8}
+          >
+            <View style={styles.pushMenuLeft}>
+              <View
+                style={[
+                  styles.pushMenuIconBox,
+                  { backgroundColor: "#dbeafe" },
+                ]}
+              >
+                <Ionicons
+                  name="grid-outline"
+                  size={20}
+                  color="#1e3a8a"
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.pushMenuTitle}>Buka Dashboard Admin</Text>
+                <Text style={styles.pushMenuSub}>
+                  Verifikasi KTP, moderasi barang, laporan &amp; manajemen akun
+                </Text>
+              </View>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color={colors.muted} />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.adminMenuBtn}
+            onPress={() => router.push("/push")}
+            activeOpacity={0.8}
+          >
+            <View style={styles.pushMenuLeft}>
+              <View
+                style={[
+                  styles.pushMenuIconBox,
+                  { backgroundColor: "#e0e7ff" },
+                ]}
+              >
+                <Ionicons
+                  name="notifications-outline"
+                  size={20}
+                  color={colors.indigo}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.pushMenuTitle}>Token Push Notifikasi</Text>
+                <Text style={styles.pushMenuSub}>
+                  Kelola ExponentPushToken &amp; uji notifikasi perangkat
+                </Text>
+              </View>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color={colors.muted} />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.logoutBtn}
+            onPress={handleSignOut}
+            activeOpacity={0.8}
+          >
+            <Ionicons name="log-out-outline" size={20} color="#b91c1c" />
+            <Text style={styles.logoutBtnText}>Keluar dari Akun Admin</Text>
+          </TouchableOpacity>
+        </ScrollView>
+      </SafeAreaView>
+    );
+  }
+
   return (
     <SafeAreaView style={styles.safe} edges={["top"]}>
       <ScrollView contentContainerStyle={styles.container}>
@@ -472,21 +609,31 @@ export default function Profil() {
           </View>
 
           {isCurrentUserBlocked ? (
-            <View style={styles.blockedBanner}>
+            <TouchableOpacity
+              style={styles.blockedBanner}
+              onPress={() => router.push("/peringatan")}
+              activeOpacity={0.85}
+            >
               <Ionicons name="ban" size={18} color="#b91c1c" />
               <Text style={styles.blockedBannerText}>
-                Akun Anda diblokir oleh Admin Platform karena pelanggaran aturan.
+                Akun Anda diblokir oleh Admin Platform. Ketuk untuk detail
+                peringatan ›
               </Text>
-            </View>
+            </TouchableOpacity>
           ) : currentUserAccount && currentUserAccount.warning_count > 0 ? (
-            <View style={styles.warningBanner}>
+            <TouchableOpacity
+              style={styles.warningBanner}
+              onPress={() => router.push("/peringatan")}
+              activeOpacity={0.85}
+            >
               <Ionicons name="warning-outline" size={18} color="#9a3412" />
               <Text style={styles.warningBannerText}>
                 Peringatan Admin ({currentUserAccount.warning_count}x):{" "}
                 {currentUserAccount.last_warning_reason ??
-                  "Harap patuhi aturan sewa Sewakuy."}
+                  "Harap patuhi aturan sewa Sewakuy."}{" "}
+                (Ketuk lihat detail ›)
               </Text>
-            </View>
+            </TouchableOpacity>
           ) : null}
 
           {/* Tombol Ganti Foto Profil: Kamera (expo-camera) & Galeri (expo-image-picker) */}
@@ -1505,5 +1652,110 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "700",
     color: "#9a3412",
+  },
+  adminSafe: {
+    flex: 1,
+    backgroundColor: "#f1f5f9",
+  },
+  adminProfileCard: {
+    backgroundColor: "#0f172a",
+    borderRadius: 24,
+    padding: 24,
+    alignItems: "center",
+    shadowColor: "#000",
+    shadowOpacity: 0.16,
+    shadowRadius: 14,
+    elevation: 6,
+  },
+  adminConsoleTag: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: "rgba(59, 130, 246, 0.2)",
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    borderRadius: 12,
+    marginBottom: 14,
+  },
+  adminConsoleTagText: {
+    color: "#93c5fd",
+    fontSize: 11,
+    fontWeight: "800",
+    letterSpacing: 1,
+  },
+  adminAvatar: {
+    width: 84,
+    height: 84,
+    borderRadius: 42,
+    backgroundColor: "#1e3a8a",
+    borderWidth: 2.5,
+    borderColor: "#60a5fa",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  adminAvatarText: {
+    fontSize: 32,
+    fontWeight: "800",
+    color: "#ffffff",
+  },
+  adminName: {
+    fontSize: 20,
+    fontWeight: "800",
+    color: "#ffffff",
+  },
+  adminEmail: {
+    fontSize: 13,
+    color: "#94a3b8",
+    marginTop: 4,
+  },
+  adminRoleChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: "#1e293b",
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 16,
+    marginTop: 10,
+  },
+  adminRoleChipText: {
+    color: "#bfdbfe",
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  adminSummaryRow: {
+    flexDirection: "row",
+    gap: 8,
+    marginTop: 18,
+    width: "100%",
+  },
+  adminSummaryItem: {
+    flex: 1,
+    backgroundColor: "#1e293b",
+    borderRadius: 12,
+    paddingVertical: 10,
+    alignItems: "center",
+  },
+  adminSummaryValue: {
+    fontSize: 18,
+    fontWeight: "800",
+    color: "#60a5fa",
+  },
+  adminSummaryLabel: {
+    fontSize: 10,
+    color: "#cbd5e1",
+    marginTop: 2,
+    fontWeight: "600",
+  },
+  adminMenuBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "#ffffff",
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: "#e2e8f0",
+    elevation: 2,
   },
 });

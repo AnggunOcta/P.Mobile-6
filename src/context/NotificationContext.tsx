@@ -4,10 +4,13 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import {
   getOwnerInboxStorageKey,
+  showInstantLocalNotification,
+  type InboxNotificationType,
   type OwnerInboxNotificationRecord,
 } from "../lib/notifications";
 import { loadPersistentJson, savePersistentJson } from "../lib/storage";
@@ -25,11 +28,13 @@ export type RentalNotificationItem = {
   createdAt: string;
   isRead: boolean;
   screen?: string;
+  tab?: string;
+  orderId?: string;
   itemId?: string;
   renterName?: string;
   durationDays?: number;
   totalPrice?: number;
-  type?: "rental_success" | "incoming_order" | "chat_message";
+  type?: InboxNotificationType;
 };
 
 export type AddRentalNotificationInput = {
@@ -40,11 +45,13 @@ export type AddRentalNotificationInput = {
   title?: string;
   body?: string;
   screen?: string;
+  tab?: string;
+  orderId?: string;
   itemId?: string;
   renterName?: string;
   durationDays?: number;
   totalPrice?: number;
-  type?: "rental_success" | "incoming_order" | "chat_message";
+  type?: InboxNotificationType;
 };
 
 type SupabaseNotificationRow = {
@@ -72,6 +79,7 @@ type NotificationContextValue = {
   unreadChatCount: number;
   latestUnreadChat: RentalNotificationItem | undefined;
   addRentalNotification: (input: AddRentalNotificationInput) => void;
+  markNotificationAsRead: (notifId: string) => void;
   markAllAsRead: () => void;
   markChatNotificationsAsRead: (itemId: string) => void;
   refreshNotifications: () => Promise<void>;
@@ -82,43 +90,85 @@ const NotificationContext = createContext<NotificationContextValue | null>(
 );
 
 const STORAGE_KEY_PREFIX = "sewakuy_notifications_";
+const READ_BROADCAST_KEY_PREFIX = "sewakuy_read_broadcast_";
+
+const VALID_TYPES: InboxNotificationType[] = [
+  "rental_success",
+  "incoming_order",
+  "chat_message",
+  "admin_warning",
+  "promo_discount",
+  "moderation_update",
+  "ktp_update",
+  "admin_alert",
+];
+
+function parseScreenAndTab(rawScreen?: string | null): {
+  screen?: string;
+  tab?: string;
+} {
+  if (!rawScreen) return {};
+  const [basePath, queryStr] = rawScreen.split("?");
+  let tab: string | undefined;
+  if (queryStr) {
+    const match = /(?:^|&)tab=([^&]+)/.exec(queryStr);
+    if (match?.[1]) {
+      tab = decodeURIComponent(match[1]);
+    }
+  }
+  return { screen: basePath || undefined, tab };
+}
 
 function getUserStorageKey(userId: string | undefined): string {
   return userId ? `${STORAGE_KEY_PREFIX}${userId}` : "sewakuy_notifications";
 }
 
+function getReadBroadcastKey(userId: string | undefined): string {
+  return `${READ_BROADCAST_KEY_PREFIX}${userId ?? "guest"}`;
+}
+
+function resolveNotificationType(rawType?: string | null): InboxNotificationType {
+  if (rawType && VALID_TYPES.includes(rawType as InboxNotificationType)) {
+    return rawType as InboxNotificationType;
+  }
+  return "rental_success";
+}
+
 function mapSupabaseNotification(
-  row: SupabaseNotificationRow
+  row: SupabaseNotificationRow,
+  readBroadcastIds: Set<string>
 ): RentalNotificationItem {
+  const { screen, tab } = parseScreenAndTab(row.screen);
+  const id = String(row.id);
+  const isBroadcast = row.recipient_email?.trim().toLowerCase() === "all";
   return {
-    id: String(row.id),
+    id,
     title: row.title || "Notifikasi Sewakuy",
     body: row.body ?? undefined,
-    status: row.status || "Pesanan Masuk",
-    itemName: row.item_name || "Barang Sewakuy",
+    status: row.status || "Info",
+    itemName: row.item_name || "Sewakuy",
     categoryName: row.category_name || "Umum",
     rentalDate: row.rental_date || "-",
     createdAt: row.created_at || new Date().toISOString(),
-    isRead: Boolean(row.is_read),
-    screen: row.screen ?? undefined,
+    isRead: isBroadcast ? readBroadcastIds.has(id) : Boolean(row.is_read),
+    screen,
+    tab,
     itemId: row.item_id ?? undefined,
     renterName: row.sender_name ?? undefined,
     durationDays:
       typeof row.duration_days === "number" ? row.duration_days : undefined,
     totalPrice:
       typeof row.total_price === "number" ? row.total_price : undefined,
-    type:
-      row.type === "incoming_order"
-        ? "incoming_order"
-        : row.type === "chat_message"
-          ? "chat_message"
-          : "rental_success",
+    type: resolveNotificationType(row.type),
   };
 }
 
 function mapOwnerInboxRecord(
-  record: OwnerInboxNotificationRecord
+  record: OwnerInboxNotificationRecord,
+  readBroadcastIds: Set<string>
 ): RentalNotificationItem {
+  const { screen, tab } = parseScreenAndTab(record.screen);
+  const isBroadcast = record.recipientEmail.trim().toLowerCase() === "all";
   return {
     id: record.id,
     title: record.title,
@@ -128,13 +178,15 @@ function mapOwnerInboxRecord(
     categoryName: record.categoryName,
     rentalDate: record.rentalDate,
     createdAt: record.createdAt,
-    isRead: record.isRead,
-    screen: record.screen,
-    itemId: record.itemId,
+    isRead: isBroadcast ? readBroadcastIds.has(record.id) : record.isRead,
+    screen,
+    tab: record.tab ?? tab,
+    orderId: record.orderId,
+    itemId: record.itemId || undefined,
     renterName: record.senderName,
     durationDays: record.durationDays,
     totalPrice: record.totalPrice,
-    type: record.type,
+    type: resolveNotificationType(record.type),
   };
 }
 
@@ -142,22 +194,16 @@ function mergeNotifications(
   ...lists: RentalNotificationItem[][]
 ): RentalNotificationItem[] {
   const seenIds = new Set<string>();
-  const seenIncomingKeys = new Set<string>();
-  const seenChatKeys = new Set<string>();
+  const seenDedupeKeys = new Set<string>();
   const combined: RentalNotificationItem[] = [];
 
   for (const list of lists) {
     for (const item of list) {
       if (seenIds.has(item.id)) continue;
-      if (item.type === "incoming_order") {
-        const dedupeKey = `${item.itemId ?? item.itemName}|${item.renterName ?? ""}|${item.durationDays ?? ""}|${item.rentalDate}`;
-        if (seenIncomingKeys.has(dedupeKey)) continue;
-        seenIncomingKeys.add(dedupeKey);
-      } else if (item.type === "chat_message") {
-        const chatKey = `${item.itemId ?? ""}|${item.renterName ?? ""}|${item.body ?? ""}|${item.createdAt.slice(0, 16)}`;
-        if (seenChatKeys.has(chatKey)) continue;
-        seenChatKeys.add(chatKey);
-      }
+      const minuteKey = item.createdAt.slice(0, 16);
+      const dedupeKey = `${item.type ?? ""}|${item.title}|${item.body ?? ""}|${item.itemId ?? ""}|${minuteKey}`;
+      if (seenDedupeKeys.has(dedupeKey)) continue;
+      seenDedupeKeys.add(dedupeKey);
       seenIds.add(item.id);
       combined.push(item);
     }
@@ -168,7 +214,7 @@ function mergeNotifications(
       (a, b) =>
         new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     )
-    .slice(0, 40);
+    .slice(0, 45);
 }
 
 export function NotificationProvider({
@@ -176,38 +222,91 @@ export function NotificationProvider({
 }: {
   children: React.ReactNode;
 }) {
-  const { user } = useAuth();
+  const { user, isAdmin } = useAuth();
   const storageKey = getUserStorageKey(user?.id);
+  const readBroadcastKey = getReadBroadcastKey(user?.id);
   const normalizedEmail = user?.email?.trim().toLowerCase() ?? "";
   const [notifications, setNotifications] = useState<RentalNotificationItem[]>(
     []
   );
 
+  const hasHydratedRef = useRef(false);
+  const poppedIdsRef = useRef<Set<string>>(new Set());
+
+  const triggerPopupIfNew = useCallback(
+    (merged: RentalNotificationItem[]) => {
+      if (!hasHydratedRef.current) {
+        merged.forEach((n) => poppedIdsRef.current.add(n.id));
+        hasHydratedRef.current = true;
+        return;
+      }
+
+      const newlyArrivedUnread = merged.filter(
+        (n) => !n.isRead && !poppedIdsRef.current.has(n.id)
+      );
+
+      newlyArrivedUnread.slice(0, 2).forEach((n) => {
+        poppedIdsRef.current.add(n.id);
+        void showInstantLocalNotification({
+          title: n.title,
+          body: n.body || `${n.status}: ${n.itemName}`,
+          data: {
+            screen: n.screen || (isAdmin ? "/(tabs)/admin" : "/(tabs)/sewa-saya"),
+            ...(n.itemId ? { id: n.itemId, itemId: n.itemId } : {}),
+            ...(n.itemName ? { itemName: n.itemName } : {}),
+            ...(n.tab ? { tab: n.tab } : {}),
+            ...(n.orderId ? { orderId: n.orderId } : {}),
+            type: n.type ?? "rental_success",
+          },
+        });
+      });
+
+      merged.forEach((n) => poppedIdsRef.current.add(n.id));
+    },
+    [isAdmin]
+  );
+
   const refreshNotifications = useCallback(async () => {
-    const localOwn = await loadPersistentJson<RentalNotificationItem[]>(
-      storageKey,
-      []
+    const [localOwn, readBroadcastArr, localInbox, localBroadcastInbox] =
+      await Promise.all([
+        loadPersistentJson<RentalNotificationItem[]>(storageKey, []),
+        loadPersistentJson<string[]>(readBroadcastKey, []),
+        normalizedEmail
+          ? loadPersistentJson<OwnerInboxNotificationRecord[]>(
+              getOwnerInboxStorageKey(normalizedEmail),
+              []
+            )
+          : Promise.resolve<OwnerInboxNotificationRecord[]>([]),
+        !isAdmin
+          ? loadPersistentJson<OwnerInboxNotificationRecord[]>(
+              getOwnerInboxStorageKey("all"),
+              []
+            )
+          : Promise.resolve<OwnerInboxNotificationRecord[]>([]),
+      ]);
+
+    const readBroadcastIds = new Set(
+      Array.isArray(readBroadcastArr) ? readBroadcastArr : []
     );
-    const localInbox = normalizedEmail
-      ? await loadPersistentJson<OwnerInboxNotificationRecord[]>(
-          getOwnerInboxStorageKey(normalizedEmail),
-          []
-        )
-      : [];
 
     let cloudNotifications: RentalNotificationItem[] = [];
     if (normalizedEmail) {
+      const targetRecipients = isAdmin
+        ? [normalizedEmail, "admin@sewakuy.id"]
+        : [normalizedEmail, "all"];
+      const uniqueRecipients = Array.from(new Set(targetRecipients));
+
       try {
         const { data, error } = await supabase
           .from("notifications")
           .select("*")
-          .eq("recipient_email", normalizedEmail)
+          .in("recipient_email", uniqueRecipients)
           .order("created_at", { ascending: false })
-          .limit(30);
+          .limit(35);
 
         if (!error && Array.isArray(data)) {
-          cloudNotifications = (data as SupabaseNotificationRow[]).map(
-            mapSupabaseNotification
+          cloudNotifications = (data as SupabaseNotificationRow[]).map((row) =>
+            mapSupabaseNotification(row, readBroadcastIds)
           );
         }
       } catch (err) {
@@ -216,17 +315,36 @@ export function NotificationProvider({
     }
 
     const mappedInbox = Array.isArray(localInbox)
-      ? localInbox.map(mapOwnerInboxRecord)
+      ? localInbox.map((rec) => mapOwnerInboxRecord(rec, readBroadcastIds))
+      : [];
+    const mappedBroadcast = Array.isArray(localBroadcastInbox)
+      ? localBroadcastInbox.map((rec) =>
+          mapOwnerInboxRecord(rec, readBroadcastIds)
+        )
       : [];
     const safeLocalOwn = Array.isArray(localOwn) ? localOwn : [];
 
-    setNotifications(
-      mergeNotifications(cloudNotifications, mappedInbox, safeLocalOwn)
+    const merged = mergeNotifications(
+      cloudNotifications,
+      mappedInbox,
+      mappedBroadcast,
+      safeLocalOwn
     );
-  }, [normalizedEmail, storageKey]);
+    setNotifications(merged);
+    triggerPopupIfNew(merged);
+  }, [
+    isAdmin,
+    normalizedEmail,
+    readBroadcastKey,
+    storageKey,
+    triggerPopupIfNew,
+  ]);
 
   useEffect(() => {
+    hasHydratedRef.current = false;
+    poppedIdsRef.current = new Set();
     let active = true;
+
     void Promise.resolve()
       .then(() => refreshNotifications())
       .catch(() => {
@@ -247,24 +365,44 @@ export function NotificationProvider({
           event: "INSERT",
           schema: "public",
           table: "notifications",
-          filter: `recipient_email=eq.${normalizedEmail}`,
         },
-        () => {
-          void refreshNotifications();
+        (payload) => {
+          const recEmail =
+            typeof payload.new?.recipient_email === "string"
+              ? payload.new.recipient_email.trim().toLowerCase()
+              : "";
+          const isForMe =
+            recEmail === normalizedEmail ||
+            (isAdmin && recEmail === "admin@sewakuy.id") ||
+            (!isAdmin && recEmail === "all");
+          if (isForMe) {
+            void refreshNotifications();
+          }
         }
       )
       .subscribe();
 
+    // Fallback sinkronisasi ringan tiap 12 detik agar notifikasi lintas HP tetap masuk walau Realtime belum aktif
+    const pollTimer = setInterval(() => {
+      if (active) {
+        void refreshNotifications();
+      }
+    }, 12000);
+
     return () => {
       active = false;
+      clearInterval(pollTimer);
       void supabase.removeChannel(channel);
     };
-  }, [normalizedEmail, refreshNotifications]);
+  }, [isAdmin, normalizedEmail, refreshNotifications]);
 
   const addRentalNotification = useCallback(
     (input: AddRentalNotificationInput) => {
+      const id = `notif-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+      poppedIdsRef.current.add(id);
+
       const newNotification: RentalNotificationItem = {
-        id: `notif-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        id,
         title: input.title ?? "Sewa Berhasil Dikonfirmasi! ✅",
         body: input.body,
         status: input.status ?? "Berhasil Disewa",
@@ -274,6 +412,8 @@ export function NotificationProvider({
         createdAt: new Date().toISOString(),
         isRead: false,
         screen: input.screen,
+        tab: input.tab,
+        orderId: input.orderId,
         itemId: input.itemId,
         renterName: input.renterName,
         durationDays: input.durationDays,
@@ -282,10 +422,8 @@ export function NotificationProvider({
       };
 
       setNotifications((prev) => {
-        const updated = [newNotification, ...prev].slice(0, 40);
-        const ownOnly = updated.filter(
-          (n) => n.type !== "incoming_order" && n.type !== "chat_message"
-        );
+        const updated = [newNotification, ...prev].slice(0, 45);
+        const ownOnly = updated.filter((n) => n.type === "rental_success");
         void savePersistentJson(storageKey, ownOnly);
         return updated;
       });
@@ -293,18 +431,57 @@ export function NotificationProvider({
     [storageKey]
   );
 
+  const markNotificationAsRead = useCallback(
+    (notifId: string) => {
+      setNotifications((prev) => {
+        const updated = prev.map((item) =>
+          item.id === notifId ? { ...item, isRead: true } : item
+        );
+        const ownOnly = updated.filter((n) => n.type === "rental_success");
+        void savePersistentJson(storageKey, ownOnly);
+        return updated;
+      });
+
+      void loadPersistentJson<string[]>(readBroadcastKey, []).then((ids) => {
+        const next = Array.from(
+          new Set([...(Array.isArray(ids) ? ids : []), notifId])
+        ).slice(-60);
+        void savePersistentJson(readBroadcastKey, next);
+      });
+
+      if (normalizedEmail) {
+        void supabase
+          .from("notifications")
+          .update({ is_read: true })
+          .eq("id", notifId)
+          .eq("recipient_email", normalizedEmail)
+          .then(() => undefined, () => undefined);
+      }
+    },
+    [normalizedEmail, readBroadcastKey, storageKey]
+  );
+
   const markAllAsRead = useCallback(() => {
+    const allIds = notifications.map((n) => n.id);
+
     setNotifications((prev) => {
       if (prev.every((item) => item.isRead)) return prev;
       const updated = prev.map((item) =>
         item.isRead ? item : { ...item, isRead: true }
       );
-      const ownOnly = updated.filter(
-        (n) => n.type !== "incoming_order" && n.type !== "chat_message"
-      );
+      const ownOnly = updated.filter((n) => n.type === "rental_success");
       void savePersistentJson(storageKey, ownOnly);
       return updated;
     });
+
+    if (allIds.length > 0) {
+      void loadPersistentJson<string[]>(readBroadcastKey, []).then((ids) => {
+        const next = Array.from(
+          new Set([...(Array.isArray(ids) ? ids : []), ...allIds])
+        ).slice(-80);
+        void savePersistentJson(readBroadcastKey, next);
+      });
+    }
 
     if (normalizedEmail) {
       const inboxKey = getOwnerInboxStorageKey(normalizedEmail);
@@ -319,19 +496,23 @@ export function NotificationProvider({
         }
       );
 
+      const targetRecipients = isAdmin
+        ? Array.from(new Set([normalizedEmail, "admin@sewakuy.id"]))
+        : [normalizedEmail];
+
       void (async () => {
         try {
           await supabase
             .from("notifications")
             .update({ is_read: true })
-            .eq("recipient_email", normalizedEmail)
+            .in("recipient_email", targetRecipients)
             .eq("is_read", false);
         } catch {
           // Abaikan jika tabel notifications belum tersedia
         }
       })();
     }
-  }, [normalizedEmail, storageKey]);
+  }, [isAdmin, normalizedEmail, notifications, readBroadcastKey, storageKey]);
 
   const markChatNotificationsAsRead = useCallback(
     (itemId: string) => {
@@ -421,6 +602,7 @@ export function NotificationProvider({
       unreadChatCount,
       latestUnreadChat,
       addRentalNotification,
+      markNotificationAsRead,
       markAllAsRead,
       markChatNotificationsAsRead,
       refreshNotifications,
@@ -431,6 +613,7 @@ export function NotificationProvider({
       unreadChatCount,
       latestUnreadChat,
       addRentalNotification,
+      markNotificationAsRead,
       markAllAsRead,
       markChatNotificationsAsRead,
       refreshNotifications,

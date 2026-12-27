@@ -74,11 +74,21 @@ function RouteGuard({ children }: { children: React.ReactNode }) {
     const isAdminRoute =
       firstSegment === "admin-panel" ||
       (firstSegment === "(tabs)" && secondSegment === "admin");
+    const isShopperOnlyTab =
+      firstSegment === "(tabs)" &&
+      (!secondSegment ||
+        secondSegment === "index" ||
+        secondSegment === "sewa-saya" ||
+        secondSegment === "keranjang" ||
+        secondSegment === "disukai" ||
+        secondSegment === "explore");
 
     if (!user && !inAuthGroup && !isPublicCatalog) {
       router.replace("/(auth)/login");
     } else if (user && inAuthGroup) {
-      router.replace("/(tabs)");
+      router.replace(isAdmin ? "/(tabs)/admin" : "/(tabs)");
+    } else if (user && isAdmin && isShopperOnlyTab) {
+      router.replace("/(tabs)/admin");
     } else if (user && isAdminRoute && !isAdmin) {
       router.replace("/(tabs)");
     }
@@ -231,7 +241,15 @@ export default function RootLayout() {
                         options={{ headerShown: false }}
                       />
                       <Stack.Screen
+                        name="peringatan"
+                        options={{ headerShown: false }}
+                      />
+                      <Stack.Screen
                         name="admin-panel"
+                        options={{ headerShown: false }}
+                      />
+                      <Stack.Screen
+                        name="chats"
                         options={{ headerShown: false }}
                       />
                       <Stack.Screen

@@ -113,6 +113,7 @@ export default function ItemDetail() {
     approvedListingRentalItems,
     orderExtras,
     isCurrentUserBlocked,
+    applyItemDiscount,
     saveOrderExtra,
     submitKtpVerification,
     submitReport,
@@ -216,7 +217,11 @@ export default function ItemDetail() {
     isExternalApiRoute &&
     hasValidExternalProductId &&
     matchingExternalRequest === null;
-  const item = matchingPassedItem ?? localItem ?? externalItem;
+  const rawItem = matchingPassedItem ?? localItem ?? externalItem;
+  const item = useMemo(
+    () => (rawItem ? applyItemDiscount(rawItem) : undefined),
+    [rawItem, applyItemDiscount]
+  );
 
   // Modul 3: Mengambil detail dari External API untuk produk yang berasal dari katalog API.
   useEffect(() => {
@@ -856,6 +861,43 @@ export default function ItemDetail() {
               : ""}
             ★ {item.rating.toFixed(1)}
           </Text>
+          {item.discountPercent && item.discountPercent > 0 ? (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+                marginTop: 4,
+              }}
+            >
+              <View
+                style={{
+                  backgroundColor: "#dc2626",
+                  paddingHorizontal: 8,
+                  paddingVertical: 3,
+                  borderRadius: 999,
+                }}
+              >
+                <Text
+                  style={{ color: "#ffffff", fontSize: 11, fontWeight: "800" }}
+                >
+                  PROMO DISKON {item.discountPercent}%
+                </Text>
+              </View>
+              {item.originalPricePerDay ? (
+                <Text
+                  style={{
+                    fontSize: 14,
+                    color: colors.muted,
+                    textDecorationLine: "line-through",
+                    fontWeight: "600",
+                  }}
+                >
+                  {formatRupiah(item.originalPricePerDay)}/hari
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
           <Text style={[styles.price, { fontSize: 20, marginTop: 4 }]}>
             {formatRupiah(item.pricePerDay)}
             <Text style={styles.priceUnit}>/hari</Text>

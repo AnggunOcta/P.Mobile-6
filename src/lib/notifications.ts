@@ -388,6 +388,9 @@ function normalizeRouteParams(
   if (!normalized.orderId && typeof data.orderId === "string") {
     normalized.orderId = data.orderId;
   }
+  if (!normalized.tab && typeof data.tab === "string") {
+    normalized.tab = data.tab;
+  }
 
   return normalized;
 }
@@ -422,6 +425,10 @@ export function routeFromNotificationResponse(
   if (normalizedScreen === "/chat/[itemId]" && !routeParams.itemId) {
     router.push(DEFAULT_NOTIFICATION_ROUTE);
     return DEFAULT_NOTIFICATION_ROUTE;
+  }
+  if (normalizedScreen === "/receipt/[orderId]" && !routeParams.orderId) {
+    router.push("/(tabs)/sewa-saya");
+    return "/(tabs)/sewa-saya";
   }
 
   try {
@@ -496,6 +503,60 @@ export async function syncCartConditionNotification(
   }
 }
 
+export const WARNING_CHANNEL_ID = "admin-warning-alert";
+export const WARNING_NOTIF_ID = "sewakuy-admin-warning-alert";
+
+export async function syncAdminWarningNotification(params: {
+  warningCount: number;
+  isBlocked: boolean;
+  reason?: string;
+}): Promise<void> {
+  if (Platform.OS === "web") return;
+
+  try {
+    if (!params.isBlocked && params.warningCount <= 0) {
+      await Notifications.dismissNotificationAsync(WARNING_NOTIF_ID).catch(
+        () => {},
+      );
+      return;
+    }
+
+    const granted = await requestNotificationPermission();
+    if (!granted) return;
+
+    if (Platform.OS === "android") {
+      await Notifications.setNotificationChannelAsync(WARNING_CHANNEL_ID, {
+        name: "Peringatan Admin Sewakuy",
+        importance: AndroidImportance.HIGH,
+      });
+    }
+
+    const title = params.isBlocked
+      ? "Akun Anda Diblokir Admin ⛔"
+      : `Peringatan Admin (${params.warningCount}x) ⚠️`;
+    const body = params.isBlocked
+      ? "Akun Anda sedang diblokir sementara. Ketuk untuk melihat detail peringatan."
+      : `${params.reason ?? "Anda menerima peringatan dari Admin Sewakuy."} Ketuk untuk melihat detail peringatan.`;
+
+    await Notifications.scheduleNotificationAsync({
+      identifier: WARNING_NOTIF_ID,
+      content: {
+        title,
+        body,
+        sound: "default",
+        data: {
+          screen: "/peringatan",
+          type: "admin_warning",
+        },
+      },
+      trigger:
+        Platform.OS === "android" ? { channelId: WARNING_CHANNEL_ID } : null,
+    });
+  } catch (error) {
+    console.warn("Gagal sinkronisasi notifikasi peringatan:", error);
+  }
+}
+
 export type SendRemotePushParams = {
   expoPushToken: string;
   title: string;
@@ -516,6 +577,16 @@ export type NotifyOwnerRentalParams = {
   rentalDate: string;
 };
 
+export type InboxNotificationType =
+  | "rental_success"
+  | "incoming_order"
+  | "chat_message"
+  | "admin_warning"
+  | "promo_discount"
+  | "moderation_update"
+  | "ktp_update"
+  | "admin_alert";
+
 export type OwnerInboxNotificationRecord = {
   id: string;
   recipientEmail: string;
@@ -531,9 +602,27 @@ export type OwnerInboxNotificationRecord = {
   body: string;
   status: string;
   screen: string;
-  type: "incoming_order" | "chat_message";
+  tab?: string;
+  orderId?: string;
+  type: InboxNotificationType;
   isRead: boolean;
   createdAt: string;
+};
+
+export type SendPlatformNotificationParams = {
+  recipientEmail: string;
+  senderEmail?: string;
+  senderName?: string;
+  title: string;
+  body: string;
+  status: string;
+  type: InboxNotificationType;
+  screen: string;
+  itemId?: string;
+  itemName?: string;
+  categoryName?: string;
+  tab?: "ktp" | "barang" | "laporan" | "akun";
+  orderId?: string;
 };
 
 export type NotifyChatRecipientParams = {
@@ -980,5 +1069,144 @@ export async function notifyChatRecipient(
     });
   } catch (err) {
     console.warn("Gagal mengirim remote push chat ke penerima:", err);
+  }
+}
+
+/**
+ * Menampilkan notifikasi lokal instan di perangkat penerima saat ada notifikasi baru masuk
+ * (termasuk di Expo Go), lengkap dengan payload `data` agar bisa langsung diklik ke halaman tujuan.
+ */
+export async function showInstantLocalNotification(params: {
+  title: string;
+  body: string;
+  data?: Record<string, unknown>;
+}): Promise<boolean> {
+  if (Platform.OS === "web") return false;
+
+  try {
+    const granted = await requestNotificationPermission();
+    if (!granted) return false;
+
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: params.title,
+        body: params.body,
+        sound: "default",
+        data: params.data ?? { screen: "/(tabs)" },
+      },
+      trigger:
+        Platform.OS === "android"
+          ? { channelId: ANDROID_RENTAL_CHANNEL_ID }
+          : null,
+    });
+    return true;
+  } catch (err) {
+    console.warn("Gagal menampilkan notifikasi lokal instan:", err);
+    return false;
+  }
+}
+
+/**
+ * Mengirim notifikasi platform lintas peran (Admin <-> Penyewa <-> Pemilik, atau broadcast `"all"`):
+ * menyimpan ke cache lokal penerima, insert ke tabel `notifications` Supabase,
+ * serta mengirim Expo Remote Push jika token penerima tersedia.
+ */
+export async function sendPlatformNotification(
+  params: SendPlatformNotificationParams
+): Promise<void> {
+  const normalizedRecipient = params.recipientEmail.trim().toLowerCase();
+  const normalizedSender = (params.senderEmail ?? "system@sewakuy.id")
+    .trim()
+    .toLowerCase();
+  if (!normalizedRecipient) return;
+
+  const nowIso = new Date().toISOString();
+  const rentalDate = formatRentalDate();
+  const targetScreen = params.tab
+    ? `${params.screen}?tab=${params.tab}`
+    : params.screen;
+
+  const localRecord: OwnerInboxNotificationRecord = {
+    id: `plat-notif-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    recipientEmail: normalizedRecipient,
+    senderEmail: normalizedSender,
+    senderName: params.senderName ?? "Admin Sewakuy",
+    itemId: params.itemId ?? "",
+    itemName: params.itemName ?? "Sewakuy",
+    categoryName: params.categoryName ?? "Platform",
+    rentalDate,
+    title: params.title,
+    body: params.body,
+    status: params.status,
+    screen: targetScreen,
+    tab: params.tab,
+    orderId: params.orderId,
+    type: params.type,
+    isRead: false,
+    createdAt: nowIso,
+  };
+
+  try {
+    const inboxKey = getOwnerInboxStorageKey(normalizedRecipient);
+    const existingInbox = await loadPersistentJson<
+      OwnerInboxNotificationRecord[]
+    >(inboxKey, []);
+    await savePersistentJson(
+      inboxKey,
+      [
+        localRecord,
+        ...(Array.isArray(existingInbox) ? existingInbox : []),
+      ].slice(0, 35)
+    );
+  } catch (storageErr) {
+    console.warn("Gagal menyimpan notifikasi lokal:", storageErr);
+  }
+
+  try {
+    const { error } = await supabase.from("notifications").insert([
+      {
+        recipient_email: normalizedRecipient,
+        sender_email: normalizedSender,
+        sender_name: localRecord.senderName,
+        item_id: params.itemId ?? null,
+        item_name: params.itemName ?? "Sewakuy",
+        category_name: params.categoryName ?? "Platform",
+        rental_date: rentalDate,
+        title: params.title,
+        body: params.body,
+        status: params.status,
+        screen: targetScreen,
+        type: params.type,
+        is_read: false,
+      },
+    ]);
+    if (error) {
+      console.warn("Insert notifikasi platform ke Supabase dilewati:", error.message);
+    }
+  } catch (err) {
+    console.warn("Gagal insert notifikasi platform:", err);
+  }
+
+  if (normalizedRecipient !== "all") {
+    try {
+      const token = await resolveOwnerPushToken(normalizedRecipient);
+      if (token) {
+        await sendExpoRemotePushNotification({
+          expoPushToken: token,
+          title: params.title,
+          body: params.body,
+          data: {
+            screen: params.screen,
+            ...(params.itemId ? { id: params.itemId, itemId: params.itemId } : {}),
+            ...(params.itemName ? { itemName: params.itemName } : {}),
+            ...(params.tab ? { tab: params.tab } : {}),
+            ...(params.orderId ? { orderId: params.orderId } : {}),
+            type: params.type,
+          },
+        });
+      }
+    } catch (err) {
+      console.warn("Gagal kirim remote push platform:", err);
+    }
   }
 }

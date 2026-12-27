@@ -6,8 +6,8 @@ import { useAuth } from "../../context/AuthContext";
 
 export default function TabLayout() {
   const { isAdmin } = useAuth();
-  const activeColor = "#2e7d32"; // Warna hijau sesuai gambar
-  const inactiveColor = "#8e8e93"; // Warna abu-abu saat tidak aktif
+  const activeColor = isAdmin ? "#1e3a8a" : "#2e7d32";
+  const inactiveColor = "#8e8e93";
 
   return (
     <Tabs
@@ -17,17 +17,17 @@ export default function TabLayout() {
         tabBarInactiveTintColor: inactiveColor,
         tabBarLabelStyle: {
           fontSize: 11,
-          fontWeight: "600",
+          fontWeight: "700",
           marginTop: -2,
           marginBottom: 4,
         },
         tabBarStyle: {
           position: "absolute",
           bottom: Platform.OS === "ios" ? 22 : 14,
-          left: 16,
-          right: 16,
+          left: isAdmin ? 48 : 16,
+          right: isAdmin ? 48 : 16,
           elevation: 10,
-          backgroundColor: "#ffffff",
+          backgroundColor: isAdmin ? "#0f172a" : "#ffffff",
           borderRadius: 35,
           height: 66,
           paddingTop: 8,
@@ -35,7 +35,7 @@ export default function TabLayout() {
           borderTopWidth: 0,
           shadowColor: "#000",
           shadowOffset: { width: 0, height: 4 },
-          shadowOpacity: 0.1,
+          shadowOpacity: 0.14,
           shadowRadius: 12,
         },
       }}
@@ -44,6 +44,7 @@ export default function TabLayout() {
         name="index"
         options={{
           title: "Home",
+          href: isAdmin ? null : undefined,
           tabBarIcon: ({ focused }) => (
             <Ionicons
               name={focused ? "home" : "home-outline"}
@@ -57,6 +58,7 @@ export default function TabLayout() {
         name="sewa-saya"
         options={{
           title: "Pesanan",
+          href: isAdmin ? null : undefined,
           tabBarIcon: ({ focused }) => (
             <Ionicons
               name={focused ? "newspaper" : "newspaper-outline"}
@@ -70,6 +72,7 @@ export default function TabLayout() {
         name="keranjang"
         options={{
           title: "Keranjang",
+          href: isAdmin ? null : undefined,
           tabBarIcon: ({ focused }) => (
             <Ionicons
               name={focused ? "cart" : "cart-outline"}
@@ -83,6 +86,7 @@ export default function TabLayout() {
         name="disukai"
         options={{
           title: "Favorite",
+          href: isAdmin ? null : undefined,
           tabBarIcon: ({ focused }) => (
             <Ionicons
               name={focused ? "heart" : "heart-outline"}
@@ -93,28 +97,38 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
-        name="profil"
+        name="admin"
         options={{
-          title: "Profile",
+          title: "Dashboard",
+          href: isAdmin ? undefined : null,
+          tabBarActiveTintColor: "#60a5fa",
           tabBarIcon: ({ focused }) => (
             <Ionicons
-              name={focused ? "person" : "person-outline"}
+              name={focused ? "shield-checkmark" : "shield-checkmark-outline"}
               size={23}
-              color={focused ? activeColor : inactiveColor}
+              color={focused ? "#60a5fa" : "#94a3b8"}
             />
           ),
         }}
       />
       <Tabs.Screen
-        name="admin"
+        name="profil"
         options={{
-          title: "Admin",
-          href: isAdmin ? undefined : null,
+          title: isAdmin ? "Akun Admin" : "Profile",
+          tabBarActiveTintColor: isAdmin ? "#60a5fa" : activeColor,
           tabBarIcon: ({ focused }) => (
             <Ionicons
-              name={focused ? "shield-checkmark" : "shield-checkmark-outline"}
+              name={focused ? "person" : "person-outline"}
               size={23}
-              color={focused ? activeColor : inactiveColor}
+              color={
+                isAdmin
+                  ? focused
+                    ? "#60a5fa"
+                    : "#94a3b8"
+                  : focused
+                    ? activeColor
+                    : inactiveColor
+              }
             />
           ),
         }}

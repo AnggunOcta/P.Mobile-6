@@ -34,6 +34,8 @@ export interface RentalItem {
   categoryId: CategoryId;
   browseCategoryId?: BrowseCategoryId;
   pricePerDay: number;
+  originalPricePerDay?: number;
+  discountPercent?: number;
   rating: number;
   distanceKm?: number;
   area?: string;
@@ -72,4 +74,5 @@ export interface UserProfile {
   is_blocked: boolean;
   warning_count: number;
   last_warning_reason?: string;
+  last_login_at?: string;
 }

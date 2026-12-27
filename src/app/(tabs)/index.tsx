@@ -165,7 +165,7 @@ export default function Index() {
     notifications,
     unreadCount,
     unreadChatCount,
-    latestUnreadChat,
+    markNotificationAsRead,
     markAllAsRead,
     refreshNotifications,
   } = useNotifications();
@@ -173,13 +173,18 @@ export default function Index() {
     approvedListingRentalItems,
     isRefreshingListings,
     refreshListings,
+    refreshManagedUsers,
+    applyItemDiscount,
+    currentUserAccount,
+    isCurrentUserBlocked,
   } = usePlatform();
 
   useFocusEffect(
     useCallback(() => {
       void refreshListings();
+      void refreshManagedUsers();
       void refreshNotifications();
-    }, [refreshListings, refreshNotifications])
+    }, [refreshListings, refreshManagedUsers, refreshNotifications])
   );
   const displayName = user?.user_metadata?.full_name || user?.email?.split("@")[0] || "User";
   const userInitial = displayName.charAt(0).toUpperCase();
@@ -404,10 +409,10 @@ export default function Index() {
       ...items,
       ...categoryFallbackItems,
     ].forEach((item) => {
-      uniqueItems.set(item.id, item);
+      uniqueItems.set(item.id, applyItemDiscount(item));
     });
     return [...uniqueItems.values()];
-  }, [approvedListingRentalItems, catalogItems]);
+  }, [approvedListingRentalItems, catalogItems, applyItemDiscount]);
 
   useEffect(() => {
     if (!userCoords) return;
@@ -713,6 +718,70 @@ export default function Index() {
           </Text>
         </Pressable>
       </View>
+
+      {/* Peringatan / Blokir dari Admin (ketuk langsung buka halaman /peringatan) */}
+      {isCurrentUserBlocked ? (
+        <Pressable
+          onPress={() => router.push("/peringatan")}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 10,
+            backgroundColor: "#fee2e2",
+            borderWidth: 1,
+            borderColor: "#fca5a5",
+            borderRadius: 16,
+            padding: 12,
+            marginBottom: 12,
+          }}
+        >
+          <Ionicons name="ban" size={20} color="#b91c1c" />
+          <Text
+            style={{
+              flex: 1,
+              fontSize: 12,
+              fontWeight: "700",
+              color: "#991b1b",
+              lineHeight: 18,
+            }}
+          >
+            Akun Anda sedang diblokir Admin Platform. Ketuk untuk lihat detail
+            peringatan.
+          </Text>
+          <Ionicons name="chevron-forward" size={18} color="#b91c1c" />
+        </Pressable>
+      ) : currentUserAccount && currentUserAccount.warning_count > 0 ? (
+        <Pressable
+          onPress={() => router.push("/peringatan")}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 10,
+            backgroundColor: "#fff7ed",
+            borderWidth: 1,
+            borderColor: "#fdba74",
+            borderRadius: 16,
+            padding: 12,
+            marginBottom: 12,
+          }}
+        >
+          <Ionicons name="warning" size={20} color="#c2410c" />
+          <Text
+            style={{
+              flex: 1,
+              fontSize: 12,
+              fontWeight: "700",
+              color: "#9a3412",
+              lineHeight: 18,
+            }}
+          >
+            Peringatan Admin ({currentUserAccount.warning_count}x):{" "}
+            {currentUserAccount.last_warning_reason ??
+              "Mohon segera selesaikan kewajiban pembayaran/pengembalian sewa."}
+          </Text>
+          <Ionicons name="chevron-forward" size={18} color="#c2410c" />
+        </Pressable>
+      ) : null}
 
       {/* Banner */}
       <View style={styles.banner}>
@@ -1182,42 +1251,94 @@ export default function Index() {
               renderItem={({ item: notif }) => {
                 const isIncomingOrder = notif.type === "incoming_order";
                 const isChatMessage = notif.type === "chat_message";
-                const notifIconName = isChatMessage
-                  ? "chatbubble-ellipses"
-                  : isIncomingOrder
-                    ? "notifications"
-                    : "checkmark-circle";
-                const notifIconColor = isChatMessage
-                  ? colors.indigo
-                  : isIncomingOrder
-                    ? colors.primary
-                    : "#16a34a";
-                const badgeBg = isChatMessage
-                  ? "#e0e7ff"
-                  : isIncomingOrder
-                    ? "#fef3c7"
-                    : "#dcfce7";
-                const badgeTextColor = isChatMessage
-                  ? colors.indigo
-                  : isIncomingOrder
-                    ? colors.primary
-                    : "#166534";
-                const cardBorderColor = isChatMessage
-                  ? "#c7d2fe"
-                  : isIncomingOrder
-                    ? "#fed7aa"
-                    : "#e5e7eb";
-                const ctaLabel = isChatMessage
-                  ? "Buka Chat ›"
-                  : isIncomingOrder
-                    ? "Kelola Barang ›"
-                    : "Lihat Pesanan ›";
+                const isAdminWarning = notif.type === "admin_warning";
+                const isPromoDiscount = notif.type === "promo_discount";
+                const isModerationOrKtp =
+                  notif.type === "moderation_update" ||
+                  notif.type === "ktp_update";
+
+                const notifIconName: keyof typeof Ionicons.glyphMap =
+                  isAdminWarning
+                    ? "warning"
+                    : isPromoDiscount
+                      ? "pricetag"
+                      : isChatMessage
+                        ? "chatbubble-ellipses"
+                        : isIncomingOrder
+                          ? "notifications"
+                          : isModerationOrKtp
+                            ? "shield-checkmark"
+                            : "checkmark-circle";
+                const notifIconColor = isAdminWarning
+                  ? "#b91c1c"
+                  : isPromoDiscount
+                    ? "#7c3aed"
+                    : isChatMessage
+                      ? colors.indigo
+                      : isIncomingOrder
+                        ? colors.primary
+                        : isModerationOrKtp
+                          ? "#1d4ed8"
+                          : "#16a34a";
+                const badgeBg = isAdminWarning
+                  ? "#fee2e2"
+                  : isPromoDiscount
+                    ? "#ede9fe"
+                    : isChatMessage
+                      ? "#e0e7ff"
+                      : isIncomingOrder
+                        ? "#fef3c7"
+                        : isModerationOrKtp
+                          ? "#dbeafe"
+                          : "#dcfce7";
+                const badgeTextColor = isAdminWarning
+                  ? "#b91c1c"
+                  : isPromoDiscount
+                    ? "#6d28d9"
+                    : isChatMessage
+                      ? colors.indigo
+                      : isIncomingOrder
+                        ? colors.primary
+                        : isModerationOrKtp
+                          ? "#1d4ed8"
+                          : "#166534";
+                const cardBorderColor = isAdminWarning
+                  ? "#fca5a5"
+                  : isPromoDiscount
+                    ? "#ddd6fe"
+                    : isChatMessage
+                      ? "#c7d2fe"
+                      : isIncomingOrder
+                        ? "#fed7aa"
+                        : isModerationOrKtp
+                          ? "#bfdbfe"
+                          : "#e5e7eb";
+                const ctaLabel = isAdminWarning
+                  ? "Cek Status ›"
+                  : isPromoDiscount
+                    ? "Lihat Promo ›"
+                    : isChatMessage
+                      ? "Buka Chat ›"
+                      : isIncomingOrder
+                        ? "Kelola Barang ›"
+                        : isModerationOrKtp
+                          ? "Lihat Detail ›"
+                          : "Lihat Pesanan ›";
 
                 return (
                   <Pressable
                     onPress={() => {
+                      markNotificationAsRead(notif.id);
                       handleCloseNotifications();
-                      if (notif.screen === "/chat/[itemId]" && notif.itemId) {
+                      if (
+                        notif.screen === "/peringatan" ||
+                        notif.type === "admin_warning"
+                      ) {
+                        router.push("/peringatan");
+                      } else if (
+                        notif.screen === "/chat/[itemId]" &&
+                        notif.itemId
+                      ) {
                         router.push({
                           pathname: "/chat/[itemId]",
                           params: {
@@ -1230,6 +1351,18 @@ export default function Index() {
                           pathname: "/item/[id]",
                           params: { id: notif.itemId },
                         });
+                      } else if (
+                        notif.screen === "/receipt/[orderId]" &&
+                        notif.orderId
+                      ) {
+                        router.push({
+                          pathname: "/receipt/[orderId]",
+                          params: { orderId: notif.orderId },
+                        });
+                      } else if (notif.screen === "/(tabs)/profil") {
+                        router.push("/(tabs)/profil");
+                      } else if (notif.screen === "/(tabs)/keranjang") {
+                        router.push("/(tabs)/keranjang");
                       } else {
                         router.push("/(tabs)/sewa-saya");
                       }
@@ -1418,23 +1551,10 @@ export default function Index() {
               ) : null}
             </Pressable>
             <Pressable
-              onPress={() =>
-                router.push(
-                  user
-                    ? {
-                        pathname: "/chat/[itemId]",
-                        params: {
-                          itemId: latestUnreadChat?.itemId || "general",
-                          itemName:
-                            latestUnreadChat?.itemName || "Pesan Sewakuy",
-                        },
-                      }
-                    : "/(auth)/login"
-                )
-              }
+              onPress={() => router.push(user ? "/chats" : "/(auth)/login")}
               hitSlop={8}
               accessibilityRole="button"
-              accessibilityLabel="Buka Chat"
+              accessibilityLabel="Riwayat Chat"
               style={styles.headerIconBtn}
             >
               <Ionicons name="chatbox-outline" size={23} color={colors.text} />

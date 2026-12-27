@@ -12,6 +12,7 @@ import { useAuth } from "./AuthContext";
 
 export type RentalOrder = {
   id: string;
+  userId?: string;
   itemId: string;
   name: string;
   imageSeed: string;
@@ -23,7 +24,21 @@ export type RentalOrder = {
   confirmedAt: string;
 };
 
-type NewRentalOrder = Omit<RentalOrder, "id" | "confirmedAt">;
+type SupabaseRentalRow = {
+  id: string;
+  user_id?: string | null;
+  item_id?: string | null;
+  name?: string | null;
+  image_seed?: string | null;
+  image_url?: string | null;
+  category_name?: string | null;
+  price_per_day?: number | null;
+  duration_days?: number | null;
+  total_price?: number | null;
+  created_at?: string | null;
+};
+
+type NewRentalOrder = Omit<RentalOrder, "id" | "confirmedAt" | "userId">;
 
 type RentalContextValue = {
   orders: RentalOrder[];
@@ -35,11 +50,11 @@ type RentalContextValue = {
 const RentalContext = createContext<RentalContextValue | null>(null);
 
 export function RentalProvider({ children }: React.PropsWithChildren) {
-  const { user } = useAuth();
+  const { user, isAdmin } = useAuth();
   const [orders, setOrders] = useState<RentalOrder[]>([]);
   const [isLoading, setIsLoading] = useState(false);
 
-  // Ambil data rental milik user dari Supabase (RLS melindungi data antar user)
+  // Admin melihat seluruh transaksi semua pengguna; pengguna biasa hanya melihat pesanannya sendiri
   const fetchOrders = useCallback(async () => {
     if (!user) {
       setOrders([]);
@@ -48,34 +63,42 @@ export function RentalProvider({ children }: React.PropsWithChildren) {
 
     setIsLoading(true);
     try {
-      const { data, error } = await supabase
+      const baseQuery = supabase
         .from("rentals")
         .select("*")
         .order("created_at", { ascending: false });
 
+      const { data, error } = isAdmin
+        ? await baseQuery
+        : await baseQuery.eq("user_id", user.id);
+
       if (error) {
         console.warn("Gagal memuat rentals dari Supabase:", error.message);
-      } else if (data) {
-        const mapped: RentalOrder[] = data.map((row: any) => ({
-          id: row.id,
-          itemId: row.item_id || "",
-          name: row.name,
-          imageSeed: row.image_seed || "item",
-          imageUrl: row.image_url || undefined,
-          categoryName: row.category_name || "Umum",
-          pricePerDay: row.price_per_day || 0,
-          durationDays: row.duration_days || 1,
-          totalPrice: row.total_price || 0,
-          confirmedAt: row.created_at,
-        }));
+      } else if (Array.isArray(data)) {
+        const mapped: RentalOrder[] = (data as SupabaseRentalRow[]).map(
+          (row) => ({
+            id: String(row.id),
+            userId: row.user_id ?? undefined,
+            itemId: row.item_id || "",
+            name: row.name || "Barang Sewa",
+            imageSeed: row.image_seed || "item",
+            imageUrl: row.image_url || undefined,
+            categoryName: row.category_name || "Umum",
+            pricePerDay: Number(row.price_per_day) || 0,
+            durationDays: Number(row.duration_days) || 1,
+            totalPrice: Number(row.total_price) || 0,
+            confirmedAt: row.created_at || new Date().toISOString(),
+          })
+        );
         setOrders(mapped);
       }
-    } catch (err: any) {
-      console.warn("Kesalahan fetch rentals:", err.message);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn("Kesalahan fetch rentals:", message);
     } finally {
       setIsLoading(false);
     }
-  }, [user]);
+  }, [user, isAdmin]);
 
   useEffect(() => {
     void Promise.resolve().then(() => fetchOrders());

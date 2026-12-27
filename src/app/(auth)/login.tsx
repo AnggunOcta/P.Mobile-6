@@ -61,6 +61,22 @@ export default function LoginScreen() {
         if (error) {
           setErrorMessage(error.message);
         } else {
+          const displayName = name.trim() || cleanEmail.split("@")[0];
+          void supabase
+            .from("app_users")
+            .upsert(
+              {
+                email: cleanEmail.toLowerCase(),
+                name: displayName,
+                role: selectedRole,
+                is_blocked: false,
+                warning_count: 0,
+                last_login_at: new Date().toISOString(),
+              },
+              { onConflict: "email" }
+            )
+            .then(() => undefined, () => undefined);
+
           Alert.alert(
             "Pendaftaran Berhasil",
             "Akun Anda telah dibuat! Silakan masuk dengan akun Anda.",

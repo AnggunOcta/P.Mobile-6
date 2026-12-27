@@ -57,6 +57,28 @@ export default function ItemCard({ item, calculatedDistanceKm }: Props) {
         <Text style={styles.ratingText}>{item.rating.toFixed(1)}</Text>
       </View>
 
+      {item.discountPercent && item.discountPercent > 0 ? (
+        <View
+          style={{
+            position: "absolute",
+            top: 10,
+            left: 10,
+            backgroundColor: "#dc2626",
+            paddingHorizontal: 8,
+            paddingVertical: 4,
+            borderRadius: 999,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 3,
+          }}
+        >
+          <Ionicons name="pricetag" size={10} color="#ffffff" />
+          <Text style={{ color: "#ffffff", fontSize: 10, fontWeight: "800" }}>
+            DISKON {item.discountPercent}%
+          </Text>
+        </View>
+      ) : null}
+
       <View style={styles.cardMeta}>
         <Ionicons name="navigate" size={12} color={colors.primary} />
         <Text style={styles.cardMetaText} numberOfLines={1}>
@@ -88,10 +110,24 @@ export default function ItemCard({ item, calculatedDistanceKm }: Props) {
       ) : null}
 
       <View style={styles.cardFooter}>
-        <Text style={styles.price}>
-          {formatRupiah(item.pricePerDay)}
-          <Text style={styles.priceUnit}>/hari</Text>
-        </Text>
+        <View style={{ flex: 1 }}>
+          {item.originalPricePerDay && item.discountPercent && item.discountPercent > 0 ? (
+            <Text
+              style={{
+                fontSize: 11,
+                color: colors.muted,
+                textDecorationLine: "line-through",
+                fontWeight: "600",
+              }}
+            >
+              {formatRupiah(item.originalPricePerDay)}
+            </Text>
+          ) : null}
+          <Text style={styles.price}>
+            {formatRupiah(item.pricePerDay)}
+            <Text style={styles.priceUnit}>/hari</Text>
+          </Text>
+        </View>
         <View style={styles.goBtn}>
           <Ionicons name="arrow-forward" size={16} color="#fff" style={{ transform: [{ rotate: "-45deg" }] }} />
         </View>
