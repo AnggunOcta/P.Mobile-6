@@ -1,14 +1,8 @@
 import * as Notifications from "expo-notifications";
 import { Stack, useRouter, useSegments } from "expo-router";
-import React, { useEffect, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  Image,
-  Platform,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Platform, View } from "react-native";
+import AnimatedSplashScreen from "../components/AnimatedSplashScreen";
 import { AuthProvider, useAuth } from "../context/AuthContext";
 import { CartProvider } from "../context/CartContext";
 import {
@@ -23,24 +17,6 @@ import {
   syncExistingPushTokenIfGranted,
 } from "../lib/notifications";
 
-function SplashScreen() {
-  return (
-    <View style={layoutStyles.splashContainer}>
-      <View style={layoutStyles.splashCard}>
-        <Image
-          source={require("../../assets/images/sewakuy-splash-logo.png")}
-          style={layoutStyles.splashLogo}
-        />
-      </View>
-      <ActivityIndicator
-        size="small"
-        color="#ffffff"
-        style={{ marginTop: 24 }}
-      />
-      <Text style={layoutStyles.splashText}>Sewa Mudah, Cepat & Aman</Text>
-    </View>
-  );
-}
 //Route Protection Guards
 function RouteGuard({ children }: { children: React.ReactNode }) {
   const { user, isAdmin, isLoading } = useAuth();
@@ -48,17 +24,12 @@ function RouteGuard({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const [isSplashVisible, setIsSplashVisible] = useState(true);
 
-  useEffect(() => {
-    // Tampilkan splash screen selama 1.5 detik saat peluncuran
-    const timer = setTimeout(() => {
-      setIsSplashVisible(false);
-    }, 1500);
-
-    return () => clearTimeout(timer);
+  const handleSplashFinish = useCallback(() => {
+    setIsSplashVisible(false);
   }, []);
 
   useEffect(() => {
-    if (isLoading || isSplashVisible) return;
+    if (isLoading) return;
 
     const segmentList: string[] = [...segments];
     const firstSegment = segmentList[0];
@@ -91,7 +62,7 @@ function RouteGuard({ children }: { children: React.ReactNode }) {
     } else if (user && isAdminRoute && !isAdmin) {
       router.replace("/(tabs)");
     }
-  }, [user, isAdmin, isLoading, isSplashVisible, segments, router]);
+  }, [user, isAdmin, isLoading, segments, router]);
 
   const { refreshNotifications } = useNotifications();
   const isReadyForNotificationRouting =
@@ -202,11 +173,17 @@ function RouteGuard({ children }: { children: React.ReactNode }) {
     };
   }, [isReadyForNotificationRouting]);
 
-  if (isLoading || isSplashVisible) {
-    return <SplashScreen />;
-  }
-
-  return <>{children}</>;
+  return (
+    <View style={{ flex: 1 }}>
+      {!isLoading ? children : null}
+      {isSplashVisible ? (
+        <AnimatedSplashScreen
+          isAppReady={!isLoading}
+          onFinish={handleSplashFinish}
+        />
+      ) : null}
+    </View>
+  );
 }
 
 export default function RootLayout() {
@@ -272,37 +249,3 @@ export default function RootLayout() {
     </AuthProvider>
   );
 }
-
-const layoutStyles = StyleSheet.create({
-  splashContainer: {
-    flex: 1,
-    backgroundColor: "#1e3a8a", // Warna biru elegan sesuai permintaan
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  splashCard: {
-    backgroundColor: "#ffffff",
-    borderRadius: 24,
-    paddingHorizontal: 28,
-    paddingVertical: 18,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.25,
-    shadowRadius: 16,
-    elevation: 8,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  splashLogo: {
-    width: 200,
-    height: 80,
-    resizeMode: "contain",
-  },
-  splashText: {
-    color: "#bfdbfe",
-    fontSize: 14,
-    fontWeight: "600",
-    marginTop: 14,
-    letterSpacing: 0.5,
-  },
-});

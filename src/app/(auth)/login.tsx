@@ -1,21 +1,30 @@
-import React, { useState } from "react";
+import { Ionicons } from "@expo/vector-icons";
+import React, { useEffect, useState } from "react";
 import {
-  View,
-  Text,
-  Image,
-  TextInput,
-  TouchableOpacity,
   ActivityIndicator,
   Alert,
+  Animated,
+  Easing,
+  Image,
   KeyboardAvoidingView,
   Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
 } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
+import { SafeAreaView } from "react-native-safe-area-context";
 import type { UserRole } from "../../context/AuthContext";
 import { supabase } from "../../lib/supabase";
-import { colors } from "../../theme/styles";
+
+const EMERALD = "#00B14F";
+const EMERALD_LIGHT = "#10B981";
+const EMERALD_SOFT = "#ECFDF5";
+const CHARCOAL = "#0F172A";
+const SLATE = "#64748B";
 
 export default function LoginScreen() {
   const [email, setEmail] = useState("");
@@ -23,8 +32,119 @@ export default function LoginScreen() {
   const [name, setName] = useState("");
   const [selectedRole, setSelectedRole] = useState<UserRole>("user");
   const [isRegistering, setIsRegistering] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [focusedField, setFocusedField] = useState<
+    "name" | "email" | "password" | null
+  >(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [isResettingPassword, setIsResettingPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // Lazy state untuk animasi masuk halus (kompatibel penuh dengan React Compiler)
+  const [anim] = useState(() => ({
+    headerOpacity: new Animated.Value(0),
+    headerTranslateY: new Animated.Value(-18),
+    formOpacity: new Animated.Value(0),
+    formTranslateY: new Animated.Value(24),
+    heroFloatY: new Animated.Value(0),
+  }));
+
+  useEffect(() => {
+    const entrance = Animated.parallel([
+      Animated.timing(anim.headerOpacity, {
+        toValue: 1,
+        duration: 450,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(anim.headerTranslateY, {
+        toValue: 0,
+        duration: 450,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.sequence([
+        Animated.delay(140),
+        Animated.parallel([
+          Animated.timing(anim.formOpacity, {
+            toValue: 1,
+            duration: 480,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }),
+          Animated.timing(anim.formTranslateY, {
+            toValue: 0,
+            duration: 480,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }),
+        ]),
+      ]),
+    ]);
+
+    const floatLoop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(anim.heroFloatY, {
+          toValue: -5,
+          duration: 1400,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+        Animated.timing(anim.heroFloatY, {
+          toValue: 0,
+          duration: 1400,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+      ])
+    );
+
+    entrance.start();
+    floatLoop.start();
+
+    return () => {
+      entrance.stop();
+      floatLoop.stop();
+    };
+  }, [anim]);
+
+  const showNotice = (title: string, message: string) => {
+    if (Platform.OS === "web") {
+      window.alert(`${title}\n${message}`);
+    } else {
+      Alert.alert(title, message);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    const cleanEmail = email.trim();
+    if (!cleanEmail || !cleanEmail.includes("@")) {
+      showNotice(
+        "Masukkan Email Terlebih Dahulu",
+        "Ketik alamat email akun Anda di kolom Email lalu tekan Lupa password? untuk menerima tautan reset."
+      );
+      return;
+    }
+
+    setIsResettingPassword(true);
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail);
+      if (error) {
+        showNotice("Gagal Mengirim Reset", error.message);
+      } else {
+        showNotice(
+          "Tautan Reset Terkirim",
+          `Silakan cek kotak masuk email ${cleanEmail} untuk mengatur ulang kata sandi Anda.`
+        );
+      }
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : "Terjadi kesalahan koneksi.";
+      showNotice("Gagal Mengirim Reset", msg);
+    } finally {
+      setIsResettingPassword(false);
+    }
+  };
 
   const handleAuth = async () => {
     setErrorMessage(null);
@@ -44,10 +164,9 @@ export default function LoginScreen() {
 
     try {
       if (isRegistering) {
-        // Alur Sign Up (Pendaftaran)
         const { error } = await supabase.auth.signUp({
           email: cleanEmail,
-          password: password,
+          password,
           options: {
             data: {
               full_name: name.trim() || cleanEmail.split("@")[0],
@@ -84,10 +203,9 @@ export default function LoginScreen() {
           );
         }
       } else {
-        // Alur Sign In (Masuk)
         const { error } = await supabase.auth.signInWithPassword({
           email: cleanEmail,
-          password: password,
+          password,
         });
 
         if (error) {
@@ -104,230 +222,514 @@ export default function LoginScreen() {
   };
 
   return (
-    <KeyboardAvoidingView
-      behavior={Platform.OS === "ios" ? "padding" : "height"}
-      style={authStyles.container}
-    >
-      <ScrollView contentContainerStyle={authStyles.scrollContent} keyboardShouldPersistTaps="handled">
-        <View style={authStyles.card}>
-          {/* Logo & Title */}
-          <View style={authStyles.header}>
-            <Image
-              source={require("../../../assets/images/sewakuy-splash-logo.png")}
-              style={{ width: 180, height: 75, resizeMode: "contain", marginBottom: 6 }}
-            />
-            <Text style={authStyles.subtitle}>
-              {isRegistering
-                ? "Daftar akun baru untuk mulai menyewa barang"
-                : "Masuk ke akun Anda untuk melanjutkan"}
-            </Text>
-          </View>
+    <SafeAreaView style={authStyles.safe} edges={["bottom"]}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        style={authStyles.container}
+      >
+        <ScrollView
+          contentContainerStyle={authStyles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
+          {/* Curved Emerald Green Gradient Header with Subtle City & Rental Shelves Visual */}
+          <Animated.View
+            style={[
+              authStyles.headerBanner,
+              {
+                opacity: anim.headerOpacity,
+                transform: [{ translateY: anim.headerTranslateY }],
+              },
+            ]}
+          >
+            {/* Layered soft emerald gradient bands */}
+            <View style={authStyles.gradLayerTop} />
+            <View style={authStyles.gradLayerMid} />
+            <View style={authStyles.gradLayerSoft} />
 
-          {/* Error Banner */}
-          {errorMessage ? (
-            <View style={authStyles.errorBox}>
-              <Ionicons name="alert-circle" size={18} color="#b91c1c" />
-              <Text style={authStyles.errorText}>{errorMessage}</Text>
+            {/* Subtle isometric-inspired city skyline silhouettes */}
+            <View style={authStyles.cityRow} pointerEvents="none">
+              <View style={[authStyles.building, { height: 52, width: 32 }]} />
+              <View style={[authStyles.building, { height: 74, width: 42 }]} />
+              <View style={[authStyles.building, { height: 42, width: 28 }]} />
+              <View style={[authStyles.building, { height: 84, width: 46 }]} />
+              <View style={[authStyles.building, { height: 60, width: 36 }]} />
+              <View style={[authStyles.building, { height: 48, width: 30 }]} />
+              <View style={[authStyles.building, { height: 70, width: 40 }]} />
             </View>
-          ) : null}
 
-          {/* Form Fields */}
-          <View style={authStyles.form}>
-            {isRegistering && (
-              <>
-                <View style={authStyles.inputGroup}>
-                  <Text style={authStyles.label}>Nama Lengkap</Text>
-                  <View style={authStyles.inputRow}>
-                    <Ionicons name="person-outline" size={20} color={colors.muted} />
-                    <TextInput
-                      style={authStyles.input}
-                      placeholder="Masukkan nama Anda"
-                      placeholderTextColor="#9ca3af"
-                      value={name}
-                      onChangeText={setName}
-                      autoCapitalize="words"
-                      editable={!isLoading}
-                    />
-                  </View>
+            {/* Brand Pill & Floating Rental Shelf / Illustration */}
+            <View style={authStyles.headerTopBrand}>
+              <View style={authStyles.brandPill}>
+                <View style={authStyles.brandDot} />
+                <Text style={authStyles.brandPillText}>Sewakuy</Text>
+              </View>
+            </View>
+
+            <Animated.View
+              style={[
+                authStyles.heroCardRow,
+                { transform: [{ translateY: anim.heroFloatY }] },
+              ]}
+            >
+              {/* Left subtle rental shelf pills */}
+              <View style={authStyles.shelfCol}>
+                <View style={authStyles.shelfTile}>
+                  <Ionicons name="camera-outline" size={16} color={EMERALD} />
                 </View>
+                <View style={authStyles.shelfTile}>
+                  <Ionicons name="shirt-outline" size={16} color={EMERALD} />
+                </View>
+              </View>
 
-                <View style={authStyles.inputGroup}>
-                  <Text style={authStyles.label}>Peran Akun</Text>
-                  <View style={authStyles.roleRow}>
-                    <TouchableOpacity
+              {/* Center clean illustration card */}
+              <View style={authStyles.illustrationBubble}>
+                <Image
+                  source={require("../../../assets/images/sewakuy-splash-illustration.png")}
+                  style={authStyles.headerIllustration}
+                  resizeMode="contain"
+                />
+              </View>
+
+              {/* Right subtle rental shelf pills */}
+              <View style={authStyles.shelfCol}>
+                <View style={authStyles.shelfTile}>
+                  <Ionicons name="bonfire-outline" size={16} color={EMERALD} />
+                </View>
+                <View style={authStyles.shelfTile}>
+                  <Ionicons
+                    name="game-controller-outline"
+                    size={16}
+                    color={EMERALD}
+                  />
+                </View>
+              </View>
+            </Animated.View>
+
+            {/* Smooth curved white arch fading header into content */}
+            <View style={authStyles.headerCurveArch} />
+          </Animated.View>
+
+          {/* Main Form Content */}
+          <Animated.View
+            style={[
+              authStyles.contentArea,
+              {
+                opacity: anim.formOpacity,
+                transform: [{ translateY: anim.formTranslateY }],
+              },
+            ]}
+          >
+            <View style={authStyles.headingBlock}>
+              <Text style={authStyles.heading}>
+                {isRegistering ? "Buat akun baru" : "Welcome back"}
+              </Text>
+              <Text style={authStyles.subtitle}>
+                {isRegistering
+                  ? "Daftar untuk mulai sewa atau sewakan barang di Sewakuy."
+                  : "Masuk untuk mulai sewa atau sewakan barang."}
+              </Text>
+            </View>
+
+            {errorMessage ? (
+              <View style={authStyles.errorBox}>
+                <Ionicons name="alert-circle" size={18} color="#b91c1c" />
+                <Text style={authStyles.errorText}>{errorMessage}</Text>
+              </View>
+            ) : null}
+
+            <View style={authStyles.form}>
+              {isRegistering ? (
+                <>
+                  <View style={authStyles.inputGroup}>
+                    <Text style={authStyles.label}>Nama Lengkap</Text>
+                    <View
                       style={[
-                        authStyles.roleBtn,
-                        selectedRole === "user" && authStyles.roleBtnActive,
+                        authStyles.inputRow,
+                        focusedField === "name" && authStyles.inputRowFocused,
                       ]}
-                      onPress={() => setSelectedRole("user")}
-                      disabled={isLoading}
                     >
                       <Ionicons
                         name="person-outline"
-                        size={16}
-                        color={selectedRole === "user" ? colors.primary : colors.muted}
+                        size={19}
+                        color={focusedField === "name" ? EMERALD : SLATE}
                       />
-                      <Text
-                        style={[
-                          authStyles.roleBtnText,
-                          selectedRole === "user" && authStyles.roleBtnTextActive,
-                        ]}
-                      >
-                        Pengguna
-                      </Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[
-                        authStyles.roleBtn,
-                        selectedRole === "admin" && authStyles.roleBtnActive,
-                      ]}
-                      onPress={() => setSelectedRole("admin")}
-                      disabled={isLoading}
-                    >
-                      <Ionicons
-                        name="shield-checkmark-outline"
-                        size={16}
-                        color={selectedRole === "admin" ? colors.primary : colors.muted}
+                      <TextInput
+                        style={authStyles.input}
+                        placeholder="Masukkan nama lengkap Anda"
+                        placeholderTextColor="#94a3b8"
+                        value={name}
+                        onChangeText={setName}
+                        onFocus={() => setFocusedField("name")}
+                        onBlur={() => setFocusedField(null)}
+                        autoCapitalize="words"
+                        editable={!isLoading}
                       />
-                      <Text
-                        style={[
-                          authStyles.roleBtnText,
-                          selectedRole === "admin" && authStyles.roleBtnTextActive,
-                        ]}
-                      >
-                        Admin Platform
-                      </Text>
-                    </TouchableOpacity>
+                    </View>
                   </View>
+
+                  <View style={authStyles.inputGroup}>
+                    <Text style={authStyles.label}>Peran Akun</Text>
+                    <View style={authStyles.roleRow}>
+                      <TouchableOpacity
+                        style={[
+                          authStyles.roleBtn,
+                          selectedRole === "user" && authStyles.roleBtnActive,
+                        ]}
+                        onPress={() => setSelectedRole("user")}
+                        disabled={isLoading}
+                      >
+                        <Ionicons
+                          name="person-outline"
+                          size={16}
+                          color={selectedRole === "user" ? EMERALD : SLATE}
+                        />
+                        <Text
+                          style={[
+                            authStyles.roleBtnText,
+                            selectedRole === "user" &&
+                              authStyles.roleBtnTextActive,
+                          ]}
+                        >
+                          Pengguna
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[
+                          authStyles.roleBtn,
+                          selectedRole === "admin" && authStyles.roleBtnActive,
+                        ]}
+                        onPress={() => setSelectedRole("admin")}
+                        disabled={isLoading}
+                      >
+                        <Ionicons
+                          name="shield-checkmark-outline"
+                          size={16}
+                          color={selectedRole === "admin" ? EMERALD : SLATE}
+                        />
+                        <Text
+                          style={[
+                            authStyles.roleBtnText,
+                            selectedRole === "admin" &&
+                              authStyles.roleBtnTextActive,
+                          ]}
+                        >
+                          Admin Platform
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                </>
+              ) : null}
+
+              <View style={authStyles.inputGroup}>
+                <Text style={authStyles.label}>Email</Text>
+                <View
+                  style={[
+                    authStyles.inputRow,
+                    focusedField === "email" && authStyles.inputRowFocused,
+                  ]}
+                >
+                  <Ionicons
+                    name="mail-outline"
+                    size={19}
+                    color={focusedField === "email" ? EMERALD : SLATE}
+                  />
+                  <TextInput
+                    style={authStyles.input}
+                    placeholder="nama@email.com"
+                    placeholderTextColor="#94a3b8"
+                    value={email}
+                    onChangeText={setEmail}
+                    onFocus={() => setFocusedField("email")}
+                    onBlur={() => setFocusedField(null)}
+                    keyboardType="email-address"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    editable={!isLoading}
+                  />
                 </View>
-              </>
-            )}
-
-            <View style={authStyles.inputGroup}>
-              <Text style={authStyles.label}>Alamat Email</Text>
-              <View style={authStyles.inputRow}>
-                <Ionicons name="mail-outline" size={20} color={colors.muted} />
-                <TextInput
-                  style={authStyles.input}
-                  placeholder="contoh@domain.com"
-                  placeholderTextColor="#9ca3af"
-                  value={email}
-                  onChangeText={setEmail}
-                  keyboardType="email-address"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  editable={!isLoading}
-                />
               </View>
+
+              <View style={authStyles.inputGroup}>
+                <Text style={authStyles.label}>Password</Text>
+                <View
+                  style={[
+                    authStyles.inputRow,
+                    focusedField === "password" && authStyles.inputRowFocused,
+                  ]}
+                >
+                  <Ionicons
+                    name="lock-closed-outline"
+                    size={19}
+                    color={focusedField === "password" ? EMERALD : SLATE}
+                  />
+                  <TextInput
+                    style={authStyles.input}
+                    placeholder="Minimal 6 karakter"
+                    placeholderTextColor="#94a3b8"
+                    value={password}
+                    onChangeText={setPassword}
+                    onFocus={() => setFocusedField("password")}
+                    onBlur={() => setFocusedField(null)}
+                    secureTextEntry={!showPassword}
+                    autoCapitalize="none"
+                    editable={!isLoading}
+                  />
+                  <Pressable
+                    onPress={() => setShowPassword((prev) => !prev)}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      showPassword ? "Sembunyikan password" : "Lihat password"
+                    }
+                  >
+                    <Ionicons
+                      name={showPassword ? "eye-off-outline" : "eye-outline"}
+                      size={20}
+                      color={SLATE}
+                    />
+                  </Pressable>
+                </View>
+              </View>
+
+              {!isRegistering ? (
+                <TouchableOpacity
+                  style={authStyles.forgotBtn}
+                  onPress={() => void handleForgotPassword()}
+                  disabled={isResettingPassword || isLoading}
+                >
+                  <Text style={authStyles.forgotText}>
+                    {isResettingPassword
+                      ? "Mengirim tautan..."
+                      : "Lupa password?"}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+
+              <TouchableOpacity
+                style={[
+                  authStyles.submitBtn,
+                  isLoading && authStyles.btnDisabled,
+                ]}
+                onPress={() => void handleAuth()}
+                disabled={isLoading}
+                activeOpacity={0.9}
+              >
+                {isLoading ? (
+                  <ActivityIndicator color="#ffffff" />
+                ) : (
+                  <Text style={authStyles.submitBtnText}>
+                    {isRegistering ? "Daftar Sekarang" : "Sign in"}
+                  </Text>
+                )}
+              </TouchableOpacity>
             </View>
 
-            <View style={authStyles.inputGroup}>
-              <Text style={authStyles.label}>Kata Sandi</Text>
-              <View style={authStyles.inputRow}>
-                <Ionicons name="lock-closed-outline" size={20} color={colors.muted} />
-                <TextInput
-                  style={authStyles.input}
-                  placeholder="Minimal 6 karakter"
-                  placeholderTextColor="#9ca3af"
-                  value={password}
-                  onChangeText={setPassword}
-                  secureTextEntry
-                  autoCapitalize="none"
-                  editable={!isLoading}
-                />
-              </View>
-            </View>
-
-            {/* Action Button */}
-            <TouchableOpacity
-              style={[authStyles.submitBtn, isLoading && authStyles.btnDisabled]}
-              onPress={handleAuth}
-              disabled={isLoading}
-            >
-              {isLoading ? (
-                <ActivityIndicator color="#ffffff" />
-              ) : (
-                <Text style={authStyles.submitBtnText}>
-                  {isRegistering ? "Daftar Sekarang" : "Masuk"}
-                </Text>
-              )}
-            </TouchableOpacity>
-
-            {/* Switch Mode */}
+            {/* Bottom Switch Prompt */}
             <TouchableOpacity
               style={authStyles.switchBtn}
               onPress={() => {
-                setIsRegistering(!isRegistering);
+                setIsRegistering((prev) => !prev);
                 setErrorMessage(null);
               }}
               disabled={isLoading}
             >
-              <Text style={authStyles.switchText}>
-                {isRegistering
-                  ? "Sudah punya akun? Masuk di sini"
-                  : "Belum punya akun? Daftar sekarang"}
+              <Text style={authStyles.switchMutedText}>
+                {isRegistering ? "Sudah punya akun? " : "Belum punya akun? "}
+                <Text style={authStyles.switchHighlightText}>
+                  {isRegistering ? "Masuk" : "Daftar"}
+                </Text>
               </Text>
             </TouchableOpacity>
-          </View>
-        </View>
-      </ScrollView>
-    </KeyboardAvoidingView>
+          </Animated.View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 
 const authStyles = StyleSheet.create({
+  safe: {
+    flex: 1,
+    backgroundColor: "#FFFFFF",
+  },
   container: {
     flex: 1,
-    backgroundColor: colors.bg,
+    backgroundColor: "#FFFFFF",
   },
   scrollContent: {
     flexGrow: 1,
-    justifyContent: "center",
-    padding: 24,
+    backgroundColor: "#FFFFFF",
+    paddingBottom: 28,
   },
-  card: {
-    backgroundColor: colors.card,
-    borderRadius: 24,
-    padding: 24,
-    shadowColor: "#000",
-    shadowOpacity: 0.08,
-    shadowRadius: 16,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 4,
+  headerBanner: {
+    height: 248,
+    backgroundColor: EMERALD_SOFT,
+    position: "relative",
+    overflow: "hidden",
+    justifyContent: "flex-end",
+    alignItems: "center",
+    paddingBottom: 30,
+  },
+  gradLayerTop: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 118,
+    backgroundColor: EMERALD,
+    opacity: 0.22,
+  },
+  gradLayerMid: {
+    position: "absolute",
+    top: 64,
+    left: -30,
+    right: -30,
+    height: 110,
+    borderRadius: 80,
+    backgroundColor: EMERALD_LIGHT,
+    opacity: 0.16,
+  },
+  gradLayerSoft: {
+    position: "absolute",
+    top: 130,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: "#FFFFFF",
+    opacity: 0.52,
+  },
+  cityRow: {
+    position: "absolute",
+    bottom: 24,
+    left: 0,
+    right: 0,
+    flexDirection: "row",
+    alignItems: "flex-end",
+    justifyContent: "space-around",
+    paddingHorizontal: 14,
+  },
+  building: {
+    backgroundColor: "#A7F3D0",
+    opacity: 0.42,
+    borderTopLeftRadius: 8,
+    borderTopRightRadius: 8,
+  },
+  headerTopBrand: {
+    position: "absolute",
+    top: Platform.OS === "ios" ? 54 : 38,
+    left: 22,
+    zIndex: 4,
+  },
+  brandPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: "rgba(255,255,255,0.92)",
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: "#D1FAE5",
+  },
+  brandDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: EMERALD,
+  },
+  brandPillText: {
+    fontSize: 13,
+    fontWeight: "900",
+    color: CHARCOAL,
+    letterSpacing: -0.2,
+  },
+  heroCardRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 14,
+    zIndex: 3,
+    marginTop: 42,
+  },
+  shelfCol: {
+    gap: 10,
+  },
+  shelfTile: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: "rgba(255,255,255,0.94)",
+    borderWidth: 1,
+    borderColor: "#D1FAE5",
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: EMERALD,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.1,
+    shadowRadius: 6,
+    elevation: 2,
+  },
+  illustrationBubble: {
+    width: 122,
+    height: 122,
+    borderRadius: 32,
+    backgroundColor: "#FFFFFF",
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1.5,
+    borderColor: "#D1FAE5",
+    shadowColor: EMERALD,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.14,
+    shadowRadius: 14,
+    elevation: 5,
+  },
+  headerIllustration: {
+    width: 104,
+    height: 104,
+  },
+  headerCurveArch: {
+    position: "absolute",
+    bottom: -26,
+    left: -24,
+    right: -24,
+    height: 50,
+    borderTopLeftRadius: 44,
+    borderTopRightRadius: 44,
+    backgroundColor: "#FFFFFF",
+  },
+  contentArea: {
+    flex: 1,
+    paddingHorizontal: 24,
+    paddingTop: 8,
     maxWidth: 480,
     width: "100%",
     alignSelf: "center",
   },
-  header: {
-    alignItems: "center",
-    marginBottom: 20,
+  headingBlock: {
+    marginBottom: 22,
   },
-  iconCircle: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: "#fde8c4",
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: 12,
-  },
-  title: {
-    fontSize: 26,
-    fontWeight: "800",
-    color: colors.text,
+  heading: {
+    fontSize: 28,
+    fontWeight: "900",
+    color: CHARCOAL,
+    letterSpacing: -0.6,
   },
   subtitle: {
     fontSize: 14,
-    color: colors.muted,
-    textAlign: "center",
+    color: SLATE,
     marginTop: 6,
-    paddingHorizontal: 8,
+    lineHeight: 20,
   },
   errorBox: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#fee2e2",
-    borderRadius: 12,
+    backgroundColor: "#FEF2F2",
+    borderWidth: 1,
+    borderColor: "#FECACA",
+    borderRadius: 14,
     padding: 12,
     marginBottom: 16,
     gap: 8,
@@ -335,7 +737,7 @@ const authStyles = StyleSheet.create({
   errorText: {
     flex: 1,
     fontSize: 13,
-    color: "#b91c1c",
+    color: "#B91C1C",
     fontWeight: "600",
   },
   form: {
@@ -347,47 +749,74 @@ const authStyles = StyleSheet.create({
   label: {
     fontSize: 13,
     fontWeight: "700",
-    color: colors.text,
+    color: CHARCOAL,
   },
   inputRow: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#f3f4f6",
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    height: 48,
+    backgroundColor: "#F8FAFC",
+    borderWidth: 1.5,
+    borderColor: "#E2E8F0",
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    height: 52,
     gap: 10,
+  },
+  inputRowFocused: {
+    borderColor: EMERALD,
+    backgroundColor: "#FFFFFF",
   },
   input: {
     flex: 1,
     fontSize: 14,
-    color: colors.text,
+    color: CHARCOAL,
+  },
+  forgotBtn: {
+    alignSelf: "flex-end",
+    paddingVertical: 2,
+    marginTop: -4,
+  },
+  forgotText: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: EMERALD,
   },
   submitBtn: {
-    backgroundColor: colors.primary,
-    height: 48,
-    borderRadius: 14,
+    backgroundColor: EMERALD,
+    height: 54,
+    borderRadius: 18,
     alignItems: "center",
     justifyContent: "center",
-    marginTop: 8,
+    marginTop: 6,
+    shadowColor: EMERALD,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.28,
+    shadowRadius: 14,
+    elevation: 5,
   },
   btnDisabled: {
-    opacity: 0.6,
+    opacity: 0.65,
   },
   submitBtnText: {
-    color: "#ffffff",
-    fontSize: 15,
-    fontWeight: "700",
+    color: "#FFFFFF",
+    fontSize: 16,
+    fontWeight: "800",
+    letterSpacing: 0.2,
   },
   switchBtn: {
     alignItems: "center",
-    paddingVertical: 10,
-    marginTop: 4,
+    paddingVertical: 18,
+    marginTop: 10,
   },
-  switchText: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: colors.primary,
+  switchMutedText: {
+    fontSize: 14,
+    color: SLATE,
+    fontWeight: "500",
+  },
+  switchHighlightText: {
+    fontSize: 14,
+    fontWeight: "800",
+    color: EMERALD,
   },
   roleRow: {
     flexDirection: "row",
@@ -399,23 +828,23 @@ const authStyles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 6,
-    height: 44,
-    borderRadius: 12,
-    backgroundColor: "#f3f4f6",
+    height: 46,
+    borderRadius: 14,
+    backgroundColor: "#F8FAFC",
     borderWidth: 1.5,
-    borderColor: "transparent",
+    borderColor: "#E2E8F0",
   },
   roleBtnActive: {
-    backgroundColor: "#fde8c4",
-    borderColor: colors.primary,
+    backgroundColor: EMERALD_SOFT,
+    borderColor: EMERALD,
   },
   roleBtnText: {
     fontSize: 13,
     fontWeight: "600",
-    color: colors.muted,
+    color: SLATE,
   },
   roleBtnTextActive: {
-    color: colors.primary,
-    fontWeight: "700",
+    color: EMERALD,
+    fontWeight: "800",
   },
 });
