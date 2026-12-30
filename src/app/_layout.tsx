@@ -19,7 +19,7 @@ import {
 
 //Route Protection Guards
 function RouteGuard({ children }: { children: React.ReactNode }) {
-  const { user, isAdmin, isLoading } = useAuth();
+  const { user, isAdmin, isLoading, isRoleLoading } = useAuth();
   const segments = useSegments();
   const router = useRouter();
   const [isSplashVisible, setIsSplashVisible] = useState(true);
@@ -29,7 +29,7 @@ function RouteGuard({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (isLoading) return;
+    if (isLoading || isRoleLoading) return;
 
     const segmentList: string[] = [...segments];
     const firstSegment = segmentList[0];
@@ -62,20 +62,22 @@ function RouteGuard({ children }: { children: React.ReactNode }) {
     } else if (user && isAdminRoute && !isAdmin) {
       router.replace("/(tabs)");
     }
-  }, [user, isAdmin, isLoading, segments, router]);
+  }, [user, isAdmin, isLoading, isRoleLoading, segments, router]);
 
   const { refreshNotifications } = useNotifications();
   const isReadyForNotificationRouting =
-    !isLoading && !isSplashVisible && Boolean(user);
+    !isLoading && !isRoleLoading && !isSplashVisible && Boolean(user);
   const isReadyRef = useRef(isReadyForNotificationRouting);
+  const isAdminRef = useRef(isAdmin);
   const routerRef = useRef(router);
   const refreshNotificationsRef = useRef(refreshNotifications);
 
   useEffect(() => {
     isReadyRef.current = isReadyForNotificationRouting;
+    isAdminRef.current = isAdmin;
     routerRef.current = router;
     refreshNotificationsRef.current = refreshNotifications;
-  }, [isReadyForNotificationRouting, router, refreshNotifications]);
+  }, [isReadyForNotificationRouting, isAdmin, router, refreshNotifications]);
 
   // Sinkronkan ExponentPushToken secara diam-diam jika user sudah mengizinkan notifikasi
   useEffect(() => {
@@ -105,7 +107,9 @@ function RouteGuard({ children }: { children: React.ReactNode }) {
       }
 
       handledResponseKeysRef.current.add(responseKey);
-      routeFromNotificationResponse(response, routerRef.current);
+      routeFromNotificationResponse(response, routerRef.current, {
+        isAdmin: isAdminRef.current,
+      });
     };
 
     let receivedSubscription: Notifications.EventSubscription | null = null;
@@ -146,7 +150,9 @@ function RouteGuard({ children }: { children: React.ReactNode }) {
       const pendingKey = `${pending.notification.request.identifier}:${pending.actionIdentifier}`;
       if (!handledResponseKeysRef.current.has(pendingKey)) {
         handledResponseKeysRef.current.add(pendingKey);
-        routeFromNotificationResponse(pending, routerRef.current);
+        routeFromNotificationResponse(pending, routerRef.current, {
+          isAdmin: isAdminRef.current,
+        });
       }
     }
 
@@ -162,7 +168,9 @@ function RouteGuard({ children }: { children: React.ReactNode }) {
         if (handledResponseKeysRef.current.has(responseKey)) return;
 
         handledResponseKeysRef.current.add(responseKey);
-        routeFromNotificationResponse(response, routerRef.current);
+        routeFromNotificationResponse(response, routerRef.current, {
+          isAdmin: isAdminRef.current,
+        });
       })
       .catch((error) => {
         console.warn("Gagal memeriksa notifikasi cold-start:", error);
@@ -175,10 +183,10 @@ function RouteGuard({ children }: { children: React.ReactNode }) {
 
   return (
     <View style={{ flex: 1 }}>
-      {!isLoading ? children : null}
+      {!isLoading && !isRoleLoading ? children : null}
       {isSplashVisible ? (
         <AnimatedSplashScreen
-          isAppReady={!isLoading}
+          isAppReady={!isLoading && !isRoleLoading}
           onFinish={handleSplashFinish}
         />
       ) : null}

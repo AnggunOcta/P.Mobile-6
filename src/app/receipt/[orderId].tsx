@@ -1,10 +1,9 @@
 import { Ionicons } from "@expo/vector-icons";
 import * as ImagePicker from "expo-image-picker";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import React, { useEffect, useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   Alert,
-  Image,
   Modal,
   Platform,
   Pressable,
@@ -19,14 +18,18 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import MediaPreviewModal, {
   type MediaPreviewTarget,
 } from "../../components/MediaPreviewModal";
+import QrisPaymentModal from "../../components/QrisPaymentModal";
 import { formatRupiah } from "../../constants/data";
 import { useAuth } from "../../context/AuthContext";
-import {
-  generateReceiptNumber,
-  usePlatform,
-} from "../../context/PlatformContext";
+import { usePlatform } from "../../context/PlatformContext";
 import { useRentals } from "../../context/RentalContext";
-import { uploadMediaToCloud } from "../../lib/mediaUpload";
+import { uploadMediaToCloudStrict } from "../../lib/mediaUpload";
+import {
+  assessOrderLateness,
+  formatDateTimeWithTimezone,
+  ORDER_STATUS_LABELS,
+  PAYMENT_STATUS_LABELS,
+} from "../../lib/rentalDomain";
 import { colors } from "../../theme/styles";
 
 const ORDER_REPORT_REASONS = [
@@ -37,60 +40,74 @@ const ORDER_REPORT_REASONS = [
 ];
 
 function formatDateTime(iso: string): string {
-  const date = new Date(iso);
-  return date.toLocaleString("id-ID", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatDateTimeWithTimezone(iso);
 }
 
 export default function ReceiptScreen() {
   const router = useRouter();
   const { orderId } = useLocalSearchParams<{ orderId: string }>();
-  const { user } = useAuth();
-  const { orders } = useRentals();
+  const { user, isAdmin, isRoleLoading } = useAuth();
   const {
+    orders,
+    ownerOrders,
+    allOrders,
+    isLoading,
+    refreshOrders,
+    verifyOrderPayment,
+    ownerAcceptOrder,
+    ownerRejectOrder,
+    ownerRecordHandover,
+    renterConfirmReceipt,
+    renterRequestReturn,
+    ownerInspectReturn,
+    adminResolveDispute,
+    attachVideoToOrder,
+  } = useRentals();
+  const {
+    verifications,
     getOrderExtra,
-    saveOrderExtra,
     attachConditionVideo,
     completeOrderReturn,
     submitReport,
   } = usePlatform();
 
-  const matchedOrder = orders.find((o) => o.id === orderId);
-  const extra = getOrderExtra(orderId ?? "", matchedOrder?.name);
+  const matchedOrder = useMemo(
+    () =>
+      allOrders.find((o) => o.id === orderId) ??
+      ownerOrders.find((o) => o.id === orderId) ??
+      orders.find((o) => o.id === orderId),
+    [allOrders, ownerOrders, orders, orderId]
+  );
+  const extra = getOrderExtra(orderId ?? "");
 
   const [showReportModal, setShowReportModal] = useState(false);
   const [reportReason, setReportReason] = useState(ORDER_REPORT_REASONS[0]);
   const [reportDesc, setReportDesc] = useState("");
+  const [disputeNote, setDisputeNote] = useState("");
   const [isUploadingVideo, setIsUploadingVideo] = useState(false);
+  const [isSubmittingAction, setIsSubmittingAction] = useState(false);
+  const [showQrisModal, setShowQrisModal] = useState(false);
   const [previewMedia, setPreviewMedia] = useState<MediaPreviewTarget>(null);
 
-  // Buat E-Receipt otomatis jika pesanan lama dari Supabase belum memiliki catatan ekstra
-  useEffect(() => {
-    if (!orderId || extra || !matchedOrder) return;
-    saveOrderExtra({
-      orderKey: matchedOrder.id,
-      receiptNumber: generateReceiptNumber(),
-      itemId: matchedOrder.itemId,
-      itemName: matchedOrder.name,
-      categoryName: matchedOrder.categoryName,
-      renterName:
-        user?.user_metadata?.full_name ||
-        user?.email?.split("@")[0] ||
-        "Pengguna",
-      renterEmail: user?.email || "pengguna@sewakuy.id",
-      durationDays: matchedOrder.durationDays,
-      pricePerDay: matchedOrder.pricePerDay,
-      totalPrice: matchedOrder.totalPrice,
-      rentedAt: matchedOrder.confirmedAt,
-      agreedTerms: true,
-      rentalStatus: "Sedang Disewa",
-    });
-  }, [orderId, extra, matchedOrder, saveOrderExtra, user]);
+  const normalizedMe = user?.email?.trim().toLowerCase() ?? "";
+  const isRenter = Boolean(
+    matchedOrder
+      ? (matchedOrder.userId && user?.id === matchedOrder.userId) ||
+          (normalizedMe &&
+            (matchedOrder.renterEmail ?? "").trim().toLowerCase() === normalizedMe)
+      : extra &&
+          normalizedMe &&
+          extra.renterEmail.trim().toLowerCase() === normalizedMe
+  );
+  const isOwner = Boolean(
+    matchedOrder &&
+      ((matchedOrder.ownerId && user?.id === matchedOrder.ownerId) ||
+        (normalizedMe &&
+          (matchedOrder.ownerEmail ?? "").trim().toLowerCase() === normalizedMe))
+  );
+  const canViewReceipt = Boolean(
+    user && !isRoleLoading && (isAdmin || isRenter || isOwner)
+  );
 
   const showAlert = (title: string, message: string) => {
     if (Platform.OS === "web") {
@@ -100,11 +117,36 @@ export default function ReceiptScreen() {
     }
   };
 
+  const effectiveOrderKey = matchedOrder?.id ?? extra?.orderKey ?? orderId ?? "";
+  const isCompleted = matchedOrder
+    ? matchedOrder.orderStatus === "completed"
+    : extra?.rentalStatus === "Selesai Dikembalikan";
+  const isEvidenceLocked =
+    isCompleted ||
+    matchedOrder?.orderStatus === "disputed" ||
+    matchedOrder?.orderStatus === "cancelled" ||
+    matchedOrder?.orderStatus === "rejected" ||
+    matchedOrder?.orderStatus === "expired";
+
+  const beforeVideoUri =
+    matchedOrder?.beforeVideoUrl ?? extra?.beforeVideoUri;
+  const beforeVideoAt = matchedOrder?.beforeVideoAt ?? extra?.beforeVideoAt;
+  const afterVideoUri = matchedOrder?.afterVideoUrl ?? extra?.afterVideoUri;
+  const afterVideoAt = matchedOrder?.afterVideoAt ?? extra?.afterVideoAt;
+
   const handleUploadVideo = async (
     phase: "before" | "after",
     source: "camera" | "gallery"
   ) => {
-    if (!extra) return;
+    if (!effectiveOrderKey || (!matchedOrder && !extra)) return;
+    if (isEvidenceLocked) {
+      showAlert(
+        "Bukti Terkunci",
+        "Video bukti kondisi tidak dapat diubah setelah transaksi selesai atau dalam sengketa."
+      );
+      return;
+    }
+
     try {
       const perm =
         source === "camera"
@@ -133,19 +175,36 @@ export default function ReceiptScreen() {
         setIsUploadingVideo(true);
         try {
           const asset = result.assets[0];
-          const uploadedUri = await uploadMediaToCloud(asset.uri, "videos", {
-            mimeType: asset.mimeType,
-          });
-          attachConditionVideo(extra.orderKey, phase, uploadedUri);
+          const uploadRes = await uploadMediaToCloudStrict(
+            asset.uri,
+            "videos",
+            { mimeType: asset.mimeType }
+          );
+          if (!uploadRes.ok) {
+            showAlert("Unggahan Video Gagal", uploadRes.error);
+            return;
+          }
+
+          if (matchedOrder) {
+            const attachRes = await attachVideoToOrder(
+              matchedOrder.id,
+              phase,
+              uploadRes.uri
+            );
+            if (!attachRes.ok) {
+              showAlert("Gagal Menyimpan Video", attachRes.error);
+              return;
+            }
+          }
+          if (extra) {
+            attachConditionVideo(extra.orderKey, phase, uploadRes.uri);
+          }
+
           showAlert(
-            uploadedUri.startsWith("http")
-              ? "Video Terunggah ke Cloud"
-              : "Video Tersimpan Lokal",
-            uploadedUri.startsWith("http")
-              ? phase === "before"
-                ? "Video kondisi awal (Before) berhasil diunggah dan siap diputar."
-                : "Video kondisi akhir (After) berhasil diunggah. Anda kini dapat menyelesaikan pengembalian."
-              : "Video tersimpan lokal, namun gagal upload ke cloud. Coba rekam video berdurasi lebih singkat agar bisa diputar langsung."
+            "Video Terunggah ke Cloud",
+            phase === "before"
+              ? "Video kondisi awal (Before) berhasil disimpan ke server."
+              : "Video kondisi akhir (After) berhasil disimpan ke server. Silakan ajukan pengembalian barang."
           );
         } finally {
           setIsUploadingVideo(false);
@@ -156,35 +215,93 @@ export default function ReceiptScreen() {
     }
   };
 
-  const handleCompleteReturn = () => {
-    if (!extra) return;
-    if (!extra.afterVideoUri) {
+  const handleRenterRequestReturn = async () => {
+    if (!matchedOrder) return;
+    if (!afterVideoUri) {
       showAlert(
         "Video Kondisi Akhir Wajib",
-        "Unggah video kondisi akhir (After) terlebih dahulu sebagai bukti objektif pengembalian barang."
+        "Unggah video kondisi akhir (After) yang valid ke cloud terlebih dahulu sebelum mengajukan pengembalian."
       );
       return;
     }
+    setIsSubmittingAction(true);
+    try {
+      const res = await renterRequestReturn(matchedOrder.id, afterVideoUri);
+      if (res.ok) {
+        showAlert(
+          "Pengajuan Pengembalian Terkirim",
+          "Pemilik barang telah diberitahu. Tunggu pemilik memeriksa fisik barang untuk menyelesaikan sewa."
+        );
+      } else {
+        showAlert("Gagal Mengajukan Pengembalian", res.error);
+      }
+    } finally {
+      setIsSubmittingAction(false);
+    }
+  };
 
-    const done = completeOrderReturn(extra.orderKey);
-    if (done) {
+  const handleOwnerApproveReturn = async () => {
+    if (!matchedOrder || !isOwner) return;
+    setIsSubmittingAction(true);
+    try {
+      const res = await ownerInspectReturn(matchedOrder.id, "normal");
+      if (res.ok) {
+        if (extra) {
+          completeOrderReturn(extra.orderKey, "owner");
+        }
+        showAlert(
+          "Pengembalian Diterima & Selesai",
+          "Barang diterima kembali dan unit otomatis kembali berstatus Aktif."
+        );
+      } else {
+        showAlert("Gagal Menyelesaikan", res.error);
+      }
+    } finally {
+      setIsSubmittingAction(false);
+    }
+  };
+
+  const handleOwnerDisputeReturn = async () => {
+    if (!matchedOrder || !isOwner) return;
+    if (!disputeNote.trim()) {
       showAlert(
-        "Pengembalian Selesai",
-        "Status pesanan diperbarui menjadi Selesai Dikembalikan dengan bukti video kondisi akhir."
+        "Catatan Sengketa Wajib",
+        "Tuliskan keluhan kerusakan atau kekurangan pengembalian di kolom catatan."
       );
+      return;
+    }
+    setIsSubmittingAction(true);
+    try {
+      const res = await ownerInspectReturn(
+        matchedOrder.id,
+        "damaged",
+        disputeNote.trim()
+      );
+      if (res.ok) {
+        setDisputeNote("");
+        showAlert(
+          "Sengketa Dibuka",
+          "Laporan sengketa diteruskan ke Admin untuk penyelesaian resmi."
+        );
+      } else {
+        showAlert("Gagal Membuka Sengketa", res.error);
+      }
+    } finally {
+      setIsSubmittingAction(false);
     }
   };
 
   const handleSubmitOrderReport = () => {
-    if (!extra) return;
+    const targetName = matchedOrder?.name ?? extra?.itemName ?? "Pesanan";
+    const receiptNo =
+      matchedOrder?.receiptNumber ?? extra?.receiptNumber ?? effectiveOrderKey;
     submitReport({
       targetType: "order",
-      targetId: extra.orderKey,
-      targetName: `${extra.itemName} (${extra.receiptNumber})`,
+      targetId: effectiveOrderKey,
+      targetName: `${targetName} (${receiptNo})`,
       reason: reportReason,
       description:
-        reportDesc.trim() ||
-        `Laporan transaksi untuk struk ${extra.receiptNumber}.`,
+        reportDesc.trim() || `Laporan transaksi untuk struk ${receiptNo}.`,
     });
     setReportDesc("");
     setShowReportModal(false);
@@ -194,7 +311,7 @@ export default function ReceiptScreen() {
     );
   };
 
-  if (!extra) {
+  if (!matchedOrder && !extra) {
     return (
       <SafeAreaView style={styles.safe} edges={["top"]}>
         <View style={styles.header}>
@@ -209,23 +326,98 @@ export default function ReceiptScreen() {
         </View>
         <View style={styles.centerBox}>
           <Ionicons name="receipt-outline" size={44} color={colors.muted} />
-          <Text style={styles.emptyTitle}>Bukti sewa tidak ditemukan</Text>
+          <Text style={styles.emptyTitle}>
+            {isLoading
+              ? "Memuat data transaksi..."
+              : "Data transaksi belum tersedia atau tidak ditemukan"}
+          </Text>
+          <TouchableOpacity
+            style={styles.primaryBtn}
+            onPress={() => void refreshOrders()}
+          >
+            <Text style={styles.primaryBtnText}>Muat Ulang Data</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.secondaryBtn}
+            onPress={() => router.replace("/(tabs)/sewa-saya")}
+          >
+            <Text style={styles.secondaryBtnText}>Kembali ke Pesanan</Text>
+          </TouchableOpacity>
+        </View>
+        <MediaPreviewModal
+          media={previewMedia}
+          onClose={() => setPreviewMedia(null)}
+        />
+      </SafeAreaView>
+    );
+  }
+
+  if (!canViewReceipt) {
+    return (
+      <SafeAreaView style={styles.safe} edges={["top"]}>
+        <View style={styles.header}>
+          <TouchableOpacity
+            style={styles.backBtn}
+            onPress={() => router.back()}
+          >
+            <Ionicons name="arrow-back" size={22} color={colors.text} />
+          </TouchableOpacity>
+          <Text style={styles.headerTitle}>Bukti Sewa Digital</Text>
+          <View style={{ width: 40 }} />
+        </View>
+        <View style={styles.centerBox}>
+          <Ionicons name="lock-closed-outline" size={44} color="#b91c1c" />
+          <Text style={styles.emptyTitle}>Akses Bukti Sewa Ditolak</Text>
+          <Text style={styles.sectionSub}>
+            Bukti sewa ini hanya dapat dilihat oleh penyewa, pemilik barang terkait, atau Admin terverifikasi.
+          </Text>
           <TouchableOpacity
             style={styles.primaryBtn}
             onPress={() => router.replace("/(tabs)/sewa-saya")}
           >
-            <Text style={styles.primaryBtnText}>Kembali ke Pesanan</Text>
+            <Text style={styles.primaryBtnText}>Kembali ke Pesanan Saya</Text>
           </TouchableOpacity>
         </View>
-        <MediaPreviewModal
-        media={previewMedia}
-        onClose={() => setPreviewMedia(null)}
-      />
-    </SafeAreaView>
+      </SafeAreaView>
     );
   }
 
-  const isCompleted = extra.rentalStatus === "Selesai Dikembalikan";
+  const displayReceiptNo =
+    matchedOrder?.receiptNumber ?? extra?.receiptNumber ?? effectiveOrderKey;
+  const displayStatusText = matchedOrder
+    ? ORDER_STATUS_LABELS[matchedOrder.orderStatus]
+    : extra?.rentalStatus ?? "Sedang Disewa";
+  const displayPaymentText = matchedOrder
+    ? PAYMENT_STATUS_LABELS[matchedOrder.paymentStatus]
+    : extra?.paymentMethod ?? "Belum Dibayar";
+  const displayRentedAt = matchedOrder?.confirmedAt ?? extra?.rentedAt ?? "";
+  const displayRenterName =
+    matchedOrder?.renterName ?? extra?.renterName ?? "Penyewa";
+  const displayItemName =
+    matchedOrder?.name ?? extra?.itemName ?? "Barang Sewa";
+  const displayCategoryName =
+    matchedOrder?.categoryName ?? extra?.categoryName ?? "Sewakuy";
+  const displayDuration = matchedOrder?.durationDays ?? extra?.durationDays ?? 1;
+  const displayPricePerDay =
+    matchedOrder?.pricePerDay ?? extra?.pricePerDay ?? 0;
+  const displayTotalPrice = matchedOrder?.totalPrice ?? extra?.totalPrice ?? 0;
+  const lateness = assessOrderLateness({
+    dueAtIso: matchedOrder?.dueAt ?? matchedOrder?.scheduledEndAt,
+    orderStatus: matchedOrder?.orderStatus ?? "active",
+    referenceAtIso:
+      matchedOrder?.returnRequestedAt ?? matchedOrder?.inspectedAt,
+    pricePerDay: displayPricePerDay,
+  });
+  const latestOrderKtp = matchedOrder
+    ? verifications.find((v) => v.orderId === matchedOrder.id)
+    : undefined;
+  const ktpStatusLabel =
+    matchedOrder?.orderStatus === "ktp_rejected" || latestOrderKtp?.status === "rejected"
+      ? `Ditolak Admin${latestOrderKtp?.adminNote ? `: ${latestOrderKtp.adminNote}` : ""}`
+      : matchedOrder?.orderStatus === "pending_verification" &&
+          latestOrderKtp?.status !== "verified"
+        ? "Menunggu Verifikasi Admin (KTP Privat)"
+        : "Terverifikasi Admin (KTP Privat)";
 
   return (
     <SafeAreaView style={styles.safe} edges={["top"]}>
@@ -246,7 +438,7 @@ export default function ReceiptScreen() {
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.receiptBrand}>E-RECEIPT SEWAKUY</Text>
-              <Text style={styles.receiptNo}>{extra.receiptNumber}</Text>
+              <Text style={styles.receiptNo}>{displayReceiptNo}</Text>
             </View>
             <View
               style={[
@@ -260,7 +452,7 @@ export default function ReceiptScreen() {
                   { color: isCompleted ? "#15803d" : colors.primary },
                 ]}
               >
-                {extra.rentalStatus}
+                {displayStatusText}
               </Text>
             </View>
           </View>
@@ -268,67 +460,94 @@ export default function ReceiptScreen() {
           <View style={styles.divider} />
 
           <View style={styles.row}>
-            <Text style={styles.label}>Tanggal &amp; Jam Sewa</Text>
-            <Text style={styles.value}>{formatDateTime(extra.rentedAt)}</Text>
+            <Text style={styles.label}>Tanggal &amp; Jam Pengajuan</Text>
+            <Text style={styles.value}>
+              {displayRentedAt ? formatDateTime(displayRentedAt) : "-"}
+            </Text>
           </View>
           <View style={styles.row}>
             <Text style={styles.label}>Nama Penyewa</Text>
-            <Text style={styles.value}>{extra.renterName}</Text>
+            <Text style={styles.value}>{displayRenterName}</Text>
           </View>
           <View style={styles.row}>
             <Text style={styles.label}>Barang Disewa</Text>
             <Text style={[styles.value, { flex: 1, textAlign: "right" }]}>
-              {extra.itemName}
+              {displayItemName}
             </Text>
           </View>
           <View style={styles.row}>
             <Text style={styles.label}>Kategori</Text>
-            <Text style={styles.value}>{extra.categoryName}</Text>
+            <Text style={styles.value}>{displayCategoryName}</Text>
           </View>
           <View style={styles.row}>
             <Text style={styles.label}>Durasi &amp; Tarif</Text>
             <Text style={styles.value}>
-              {extra.durationDays} hari × {formatRupiah(extra.pricePerDay)}
+              {displayDuration} hari × {formatRupiah(displayPricePerDay)}
             </Text>
           </View>
           <View style={styles.row}>
-            <Text style={styles.label}>Metode Pembayaran</Text>
-            <Text style={[styles.value, { color: "#15803d" }]}>
-              {extra.paymentMethod ?? "QRIS (Lunas)"}
+            <Text style={styles.label}>Status Pembayaran</Text>
+            <Text
+              style={[
+                styles.value,
+                {
+                  color:
+                    matchedOrder?.paymentStatus === "paid"
+                      ? "#15803d"
+                      : colors.primary,
+                },
+              ]}
+            >
+              {displayPaymentText}
             </Text>
           </View>
+          <View style={styles.row}>
+            <Text style={styles.label}>Verifikasi KTP</Text>
+            <Text style={[styles.value, { flex: 1, textAlign: "right" }]}>
+              {ktpStatusLabel}
+            </Text>
+          </View>
+          {matchedOrder?.scheduledStartAt ? (
+            <View style={styles.row}>
+              <Text style={styles.label}>Jadwal Mulai Sewa</Text>
+              <Text style={styles.value}>
+                {formatDateTime(matchedOrder.scheduledStartAt)}
+              </Text>
+            </View>
+          ) : null}
+          {matchedOrder?.dueAt ? (
+            <View style={styles.row}>
+              <Text style={styles.label}>Batas Pengembalian</Text>
+              <Text style={styles.value}>
+                {formatDateTime(matchedOrder.dueAt)}
+              </Text>
+            </View>
+          ) : null}
+          {lateness.isLate ? (
+            <View style={styles.row}>
+              <Text style={[styles.label, { color: "#b91c1c" }]}>
+                Catatan Keterlambatan
+              </Text>
+              <Text
+                style={[
+                  styles.value,
+                  { color: "#b91c1c", flex: 1, textAlign: "right" },
+                ]}
+              >
+                {lateness.lateLabel}
+                {lateness.policyNote ? ` • ${lateness.policyNote}` : ""}
+              </Text>
+            </View>
+          ) : null}
 
           <View style={styles.divider} />
 
           <View style={styles.row}>
-            <Text style={styles.totalLabel}>Total Pembayaran</Text>
+            <Text style={styles.totalLabel}>Total Tagihan Sewa</Text>
             <Text style={styles.totalValue}>
-              {formatRupiah(extra.totalPrice)}
+              {formatRupiah(displayTotalPrice)}
             </Text>
           </View>
-
-          {extra.selfieKtpUri ? (
-            <View style={styles.ktpBox}>
-              <Text style={styles.ktpLabel}>
-                Jaminan Selfie + KTP Terlampir (Ketuk foto untuk buka)
-              </Text>
-              <TouchableOpacity
-                onPress={() =>
-                  setPreviewMedia({
-                    type: "image",
-                    uri: extra.selfieKtpUri!,
-                    title: "Jaminan Selfie + KTP",
-                  })
-                }
-                activeOpacity={0.9}
-              >
-                <Image
-                  source={{ uri: extra.selfieKtpUri }}
-                  style={styles.ktpThumb}
-                />
-              </TouchableOpacity>
-            </View>
-          ) : null}
         </View>
 
         {/* Fitur 6: Dokumentasi Video Kondisi Barang (Before & After) */}
@@ -348,24 +567,24 @@ export default function ReceiptScreen() {
               <Text
                 style={[
                   styles.videoBadge,
-                  { color: extra.beforeVideoUri ? "#15803d" : colors.muted },
+                  { color: beforeVideoUri ? "#15803d" : colors.muted },
                 ]}
               >
-                {extra.beforeVideoUri ? "✓ Terunggah" : "Opsional Awal"}
+                {beforeVideoUri ? "✓ Terunggah" : "Opsional Awal"}
               </Text>
             </View>
-            {extra.beforeVideoAt ? (
+            {beforeVideoAt ? (
               <Text style={styles.videoTime}>
-                Diunggah: {formatDateTime(extra.beforeVideoAt)}
+                Diunggah: {formatDateTime(beforeVideoAt)}
               </Text>
             ) : null}
-            {extra.beforeVideoUri ? (
+            {beforeVideoUri ? (
               <TouchableOpacity
                 style={styles.openVideoBtn}
                 onPress={() =>
                   setPreviewMedia({
                     type: "video",
-                    uri: extra.beforeVideoUri!,
+                    uri: beforeVideoUri,
                     title: "Video Kondisi Awal (Before)",
                   })
                 }
@@ -376,26 +595,28 @@ export default function ReceiptScreen() {
                 </Text>
               </TouchableOpacity>
             ) : null}
-            <View style={styles.btnRow}>
-              <TouchableOpacity
-                style={[styles.secondaryBtn, isUploadingVideo && styles.btnDisabled]}
-                onPress={() => void handleUploadVideo("before", "camera")}
-                disabled={isUploadingVideo}
-              >
-                <Ionicons name="videocam-outline" size={16} color={colors.primary} />
-                <Text style={styles.secondaryBtnText}>
-                  {isUploadingVideo ? "Mengunggah..." : "Rekam Video"}
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.secondaryBtn, isUploadingVideo && styles.btnDisabled]}
-                onPress={() => void handleUploadVideo("before", "gallery")}
-                disabled={isUploadingVideo}
-              >
-                <Ionicons name="folder-open-outline" size={16} color={colors.primary} />
-                <Text style={styles.secondaryBtnText}>Pilih Video</Text>
-              </TouchableOpacity>
-            </View>
+            {!isEvidenceLocked ? (
+              <View style={styles.btnRow}>
+                <TouchableOpacity
+                  style={[styles.secondaryBtn, isUploadingVideo && styles.btnDisabled]}
+                  onPress={() => void handleUploadVideo("before", "camera")}
+                  disabled={isUploadingVideo}
+                >
+                  <Ionicons name="videocam-outline" size={16} color={colors.primary} />
+                  <Text style={styles.secondaryBtnText}>
+                    {isUploadingVideo ? "Mengunggah..." : "Rekam Video"}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.secondaryBtn, isUploadingVideo && styles.btnDisabled]}
+                  onPress={() => void handleUploadVideo("before", "gallery")}
+                  disabled={isUploadingVideo}
+                >
+                  <Ionicons name="folder-open-outline" size={16} color={colors.primary} />
+                  <Text style={styles.secondaryBtnText}>Pilih Video</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
           </View>
 
           {/* Video After (Wajib saat pengembalian) */}
@@ -407,24 +628,24 @@ export default function ReceiptScreen() {
               <Text
                 style={[
                   styles.videoBadge,
-                  { color: extra.afterVideoUri ? "#15803d" : "#b91c1c" },
+                  { color: afterVideoUri ? "#15803d" : "#b91c1c" },
                 ]}
               >
-                {extra.afterVideoUri ? "✓ Terunggah" : "Wajib Pengembalian"}
+                {afterVideoUri ? "✓ Terunggah" : "Wajib Pengembalian"}
               </Text>
             </View>
-            {extra.afterVideoAt ? (
+            {afterVideoAt ? (
               <Text style={styles.videoTime}>
-                Diunggah: {formatDateTime(extra.afterVideoAt)}
+                Diunggah: {formatDateTime(afterVideoAt)}
               </Text>
             ) : null}
-            {extra.afterVideoUri ? (
+            {afterVideoUri ? (
               <TouchableOpacity
                 style={styles.openVideoBtn}
                 onPress={() =>
                   setPreviewMedia({
                     type: "video",
-                    uri: extra.afterVideoUri!,
+                    uri: afterVideoUri,
                     title: "Video Kondisi Akhir (After)",
                   })
                 }
@@ -435,53 +656,228 @@ export default function ReceiptScreen() {
                 </Text>
               </TouchableOpacity>
             ) : null}
-            <View style={styles.btnRow}>
-              <TouchableOpacity
-                style={[styles.secondaryBtn, isUploadingVideo && styles.btnDisabled]}
-                onPress={() => void handleUploadVideo("after", "camera")}
-                disabled={isUploadingVideo}
-              >
-                <Ionicons name="videocam-outline" size={16} color={colors.primary} />
-                <Text style={styles.secondaryBtnText}>
-                  {isUploadingVideo ? "Mengunggah..." : "Rekam Video"}
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.secondaryBtn, isUploadingVideo && styles.btnDisabled]}
-                onPress={() => void handleUploadVideo("after", "gallery")}
-                disabled={isUploadingVideo}
-              >
-                <Ionicons name="folder-open-outline" size={16} color={colors.primary} />
-                <Text style={styles.secondaryBtnText}>Pilih Video</Text>
-              </TouchableOpacity>
-            </View>
+            {!isEvidenceLocked ? (
+              <View style={styles.btnRow}>
+                <TouchableOpacity
+                  style={[styles.secondaryBtn, isUploadingVideo && styles.btnDisabled]}
+                  onPress={() => void handleUploadVideo("after", "camera")}
+                  disabled={isUploadingVideo}
+                >
+                  <Ionicons name="videocam-outline" size={16} color={colors.primary} />
+                  <Text style={styles.secondaryBtnText}>
+                    {isUploadingVideo ? "Mengunggah..." : "Rekam Video"}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.secondaryBtn, isUploadingVideo && styles.btnDisabled]}
+                  onPress={() => void handleUploadVideo("after", "gallery")}
+                  disabled={isUploadingVideo}
+                >
+                  <Ionicons name="folder-open-outline" size={16} color={colors.primary} />
+                  <Text style={styles.secondaryBtnText}>Pilih Video</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
           </View>
 
-          {!isCompleted ? (
-            <TouchableOpacity
-              style={[
-                styles.primaryBtn,
-                !extra.afterVideoUri && styles.btnDisabled,
-              ]}
-              onPress={handleCompleteReturn}
-            >
-              <Ionicons
-                name="checkmark-done-circle-outline"
-                size={18}
-                color="#ffffff"
-              />
-              <Text style={styles.primaryBtnText}>
-                Selesaikan Pengembalian Barang
-              </Text>
-            </TouchableOpacity>
-          ) : (
+          {isCompleted ? (
             <View style={styles.completedBanner}>
               <Ionicons name="checkmark-circle" size={18} color="#15803d" />
               <Text style={styles.completedText}>
-                Barang telah dikembalikan dengan bukti video kondisi akhir.
+                Barang telah dikembalikan &amp; disetujui Pemilik dengan bukti video kondisi akhir.
               </Text>
             </View>
-          )}
+          ) : matchedOrder ? (
+            <View style={{ gap: 8 }}>
+              {isRenter && matchedOrder.orderStatus === "awaiting_payment" ? (
+                <TouchableOpacity
+                  style={styles.primaryBtn}
+                  onPress={() => setShowQrisModal(true)}
+                >
+                  <Ionicons name="qr-code-outline" size={18} color="#ffffff" />
+                  <Text style={styles.primaryBtnText}>
+                    Bayar Sewa via QRIS Sekarang
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+
+              {isRenter && matchedOrder.orderStatus === "ready_for_pickup" ? (
+                <TouchableOpacity
+                  style={styles.primaryBtn}
+                  disabled={isSubmittingAction}
+                  onPress={() =>
+                    void renterConfirmReceipt(matchedOrder.id).then((res) => {
+                      if (res.ok) {
+                        showAlert(
+                          "Barang Diterima",
+                          `Masa sewa aktif! Batas kembali: ${formatDateTime(res.order?.dueAt ?? matchedOrder.dueAt ?? "")}`
+                        );
+                      } else {
+                        showAlert("Menunggu Serah Terima", res.error);
+                      }
+                    })
+                  }
+                >
+                  <Ionicons name="checkmark-done-circle-outline" size={18} color="#ffffff" />
+                  <Text style={styles.primaryBtnText}>
+                    Konfirmasi Barang Sudah Diterima
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+
+              {isRenter && matchedOrder.orderStatus === "active" ? (
+                <TouchableOpacity
+                  style={[
+                    styles.primaryBtn,
+                    (!afterVideoUri || isSubmittingAction) && styles.btnDisabled,
+                  ]}
+                  disabled={isSubmittingAction}
+                  onPress={() => void handleRenterRequestReturn()}
+                >
+                  <Ionicons
+                    name="return-up-back-outline"
+                    size={18}
+                    color="#ffffff"
+                  />
+                  <Text style={styles.primaryBtnText}>
+                    Ajukan Pengembalian Barang
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+
+              {isRenter && matchedOrder.orderStatus === "return_requested" ? (
+                <View style={styles.completedBanner}>
+                  <Ionicons name="hourglass-outline" size={18} color={colors.primary} />
+                  <Text style={styles.completedText}>
+                    Pengembalian telah diajukan. Menunggu konfirmasi penerimaan fisik oleh Pemilik.
+                  </Text>
+                </View>
+              ) : null}
+
+              {isOwner && matchedOrder.orderStatus === "pending_owner" ? (
+                <View style={styles.btnRow}>
+                  <TouchableOpacity
+                    style={styles.primaryBtn}
+                    disabled={isSubmittingAction}
+                    onPress={() =>
+                      void ownerAcceptOrder(matchedOrder.id).then((res) => {
+                        if (res.ok) {
+                          showAlert(
+                            "Pesanan Disetujui",
+                            "Tagihan QRIS penyewa telah diaktifkan."
+                          );
+                        } else {
+                          showAlert("Gagal", res.error);
+                        }
+                      })
+                    }
+                  >
+                    <Text style={styles.primaryBtnText}>Setujui Sewa</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.dangerSubmitBtn}
+                    disabled={isSubmittingAction}
+                    onPress={() =>
+                      void ownerRejectOrder(
+                        matchedOrder.id,
+                        "Jadwal / unit belum tersedia"
+                      ).then((res) => {
+                        if (!res.ok) showAlert("Gagal", res.error);
+                      })
+                    }
+                  >
+                    <Text style={styles.primaryBtnText}>Tolak</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+
+              {isOwner && matchedOrder.orderStatus === "ready_for_pickup" ? (
+                <TouchableOpacity
+                  style={styles.primaryBtn}
+                  disabled={isSubmittingAction}
+                  onPress={() =>
+                    void ownerRecordHandover(matchedOrder.id).then((res) => {
+                      if (res.ok) {
+                        showAlert(
+                          "Serah Terima Dicatat",
+                          "Menunggu penyewa menekan konfirmasi penerimaan barang."
+                        );
+                      } else {
+                        showAlert("Gagal", res.error);
+                      }
+                    })
+                  }
+                >
+                  <Text style={styles.primaryBtnText}>
+                    Catat Barang Diserahkan
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+
+              {isOwner && matchedOrder.orderStatus === "return_requested" ? (
+                <View style={{ gap: 8 }}>
+                  <TouchableOpacity
+                    style={[
+                      styles.primaryBtn,
+                      isSubmittingAction && styles.btnDisabled,
+                    ]}
+                    disabled={isSubmittingAction}
+                    onPress={() => void handleOwnerApproveReturn()}
+                  >
+                    <Ionicons
+                      name="checkmark-done-circle-outline"
+                      size={18}
+                      color="#ffffff"
+                    />
+                    <Text style={styles.primaryBtnText}>
+                      Terima &amp; Setujui Pengembalian
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TextInput
+                    style={styles.textArea}
+                    placeholder="Catat alasan sengketa/kerusakan (jika bermasalah)..."
+                    placeholderTextColor="#9ca3af"
+                    value={disputeNote}
+                    onChangeText={setDisputeNote}
+                  />
+                  <TouchableOpacity
+                    style={[
+                      styles.dangerSubmitBtn,
+                      isSubmittingAction && styles.btnDisabled,
+                    ]}
+                    disabled={isSubmittingAction}
+                    onPress={() => void handleOwnerDisputeReturn()}
+                  >
+                    <Text style={styles.primaryBtnText}>
+                      Laporkan Masalah / Buka Sengketa
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+
+              {isAdmin && matchedOrder.orderStatus === "disputed" ? (
+                <View style={{ gap: 8 }}>
+                  <TouchableOpacity
+                    style={styles.primaryBtn}
+                    disabled={isSubmittingAction}
+                    onPress={() =>
+                      void adminResolveDispute(
+                        matchedOrder.id,
+                        "Diselesaikan Admin — pengembalian disetujui dan transaksi ditutup."
+                      ).then((res) => {
+                        if (!res.ok) showAlert("Gagal", res.error);
+                      })
+                    }
+                  >
+                    <Text style={styles.primaryBtnText}>
+                      Selesaikan Sengketa (Tutup Selesai)
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+            </View>
+          ) : null}
         </View>
 
         {/* Fitur 7: Pelaporan Transaksi */}
@@ -550,6 +946,37 @@ export default function ReceiptScreen() {
           </View>
         </View>
       </Modal>
+      <QrisPaymentModal
+        visible={showQrisModal && Boolean(matchedOrder)}
+        itemName={matchedOrder?.name ?? ""}
+        totalPrice={matchedOrder?.totalPrice ?? 0}
+        referenceCode={matchedOrder?.paymentReference ?? ""}
+        paymentExpiresAt={matchedOrder?.paymentExpiresAt}
+        paymentStatus={matchedOrder?.paymentStatus}
+        isSubmitting={isSubmittingAction}
+        onDismiss={() => setShowQrisModal(false)}
+        onCancel={() => setShowQrisModal(false)}
+        onConfirmPaid={() => {
+          if (!matchedOrder) return;
+          setIsSubmittingAction(true);
+          void verifyOrderPayment(
+            matchedOrder.id,
+            matchedOrder.paymentReference ?? ""
+          )
+            .then((res) => {
+              setShowQrisModal(false);
+              if (res.ok) {
+                showAlert(
+                  "Pembayaran Terverifikasi",
+                  "Pesanan siap diambil sesuai jadwal."
+                );
+              } else {
+                showAlert("Pembayaran Gagal", res.error);
+              }
+            })
+            .finally(() => setIsSubmittingAction(false));
+        }}
+      />
       <MediaPreviewModal
         media={previewMedia}
         onClose={() => setPreviewMedia(null)}

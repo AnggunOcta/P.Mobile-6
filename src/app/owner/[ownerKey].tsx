@@ -24,7 +24,9 @@ import {
   buildPrivateChatKey,
   usePlatform,
 } from "../../context/PlatformContext";
+import { useRentals } from "../../context/RentalContext";
 import { openLocationInMaps } from "../../lib/location";
+import { canSubmitOrderReview } from "../../lib/rentalDomain";
 import { colors } from "../../theme/styles";
 
 type OwnerTab = "produk" | "penilaian";
@@ -53,6 +55,7 @@ export default function OwnerProfileScreen() {
     addOwnerReview,
     applyItemDiscount,
   } = usePlatform();
+  const { orders } = useRentals();
 
   const normalizedOwnerEmail = useMemo(() => {
     try {
@@ -97,6 +100,20 @@ export default function OwnerProfileScreen() {
     [myListings, normalizedOwnerEmail]
   );
 
+  const reviews = useMemo(
+    () =>
+      ownerReviews.filter(
+        (rev) => rev.ownerEmail.trim().toLowerCase() === normalizedOwnerEmail
+      ),
+    [ownerReviews, normalizedOwnerEmail]
+  );
+
+  const averageRating = useMemo(() => {
+    if (reviews.length === 0) return 0;
+    const total = reviews.reduce((sum, rev) => sum + rev.rating, 0);
+    return total / reviews.length;
+  }, [reviews]);
+
   const ownerProducts = useMemo<RentalItem[]>(() => {
     if (matchedPartnerStore) {
       return catalogItems
@@ -116,7 +133,7 @@ export default function OwnerProfileScreen() {
         categoryId: listing.categoryId,
         pricePerDay: listing.pricePerDay,
         discountPercent: listing.discountPercent,
-        rating: 5.0,
+        rating: averageRating > 0 ? Number(averageRating.toFixed(1)) : 0,
         area: listing.pickupLocation,
         address: listing.pickupLocation,
         latitude: listing.latitude,
@@ -132,7 +149,31 @@ export default function OwnerProfileScreen() {
     isOfficial,
     ownerListings,
     applyItemDiscount,
+    averageRating,
   ]);
+
+  const ratingBreakdown = useMemo(() => {
+    return [5, 4, 3, 2, 1].map((star) => {
+      const count = reviews.filter((r) => Math.round(r.rating) === star).length;
+      const pct = reviews.length > 0 ? Math.round((count / reviews.length) * 100) : 0;
+      return { star, count, pct };
+    });
+  }, [reviews]);
+
+  const [activeTab, setActiveTab] = useState<OwnerTab>("produk");
+  const [draftRating, setDraftRating] = useState<number>(5);
+  const [draftComment, setDraftComment] = useState("");
+  const [selectedReviewItemName, setSelectedReviewItemName] = useState<string>(
+    fromItemName || ownerProducts[0]?.name || ""
+  );
+
+  const showNotice = (title: string, message: string) => {
+    if (Platform.OS === "web") {
+      window.alert(`${title}\n${message}`);
+    } else {
+      Alert.alert(title, message);
+    }
+  };
 
   const resolvedOwnerName =
     matchedPartnerStore?.name ||
@@ -160,44 +201,40 @@ export default function OwnerProfileScreen() {
     ownerListings[0]?.longitude ??
     ownerProducts[0]?.longitude;
 
-  const reviews = useMemo(
-    () =>
-      ownerReviews.filter(
-        (rev) => rev.ownerEmail.trim().toLowerCase() === normalizedOwnerEmail
-      ),
-    [ownerReviews, normalizedOwnerEmail]
-  );
+  const eligibleReviewOrder = useMemo(() => {
+    if (!normalizedUserEmail || isViewingSelf) return null;
+    const existingReviews = ownerReviews.map((r) => ({
+      orderId: (r as typeof r & { orderId?: string }).orderId,
+    }));
+    return (
+      orders.find((order) => {
+        if (
+          (order.ownerEmail ?? "").trim().toLowerCase() !== normalizedOwnerEmail
+        ) {
+          return false;
+        }
+        return canSubmitOrderReview({
+          orderStatus: order.orderStatus,
+          orderId: order.id,
+          orderRenterId: order.userId,
+          orderRenterEmail: order.renterEmail,
+          orderOwnerEmail: order.ownerEmail,
+          viewerUserId: user?.id,
+          viewerEmail: normalizedUserEmail,
+          existingReviews,
+        }).allowed;
+      }) ?? null
+    );
+  }, [
+    orders,
+    normalizedUserEmail,
+    isViewingSelf,
+    normalizedOwnerEmail,
+    ownerReviews,
+    user?.id,
+  ]);
 
-  const averageRating = useMemo(() => {
-    if (reviews.length === 0) return 5.0;
-    const total = reviews.reduce((sum, rev) => sum + rev.rating, 0);
-    return total / reviews.length;
-  }, [reviews]);
-
-  const ratingBreakdown = useMemo(() => {
-    return [5, 4, 3, 2, 1].map((star) => {
-      const count = reviews.filter((r) => Math.round(r.rating) === star).length;
-      const pct = reviews.length > 0 ? Math.round((count / reviews.length) * 100) : 0;
-      return { star, count, pct };
-    });
-  }, [reviews]);
-
-  const [activeTab, setActiveTab] = useState<OwnerTab>("produk");
-  const [draftRating, setDraftRating] = useState<number>(5);
-  const [draftComment, setDraftComment] = useState("");
-  const [selectedReviewItemName, setSelectedReviewItemName] = useState<string>(
-    fromItemName || ownerProducts[0]?.name || ""
-  );
-
-  const showNotice = (title: string, message: string) => {
-    if (Platform.OS === "web") {
-      window.alert(`${title}\n${message}`);
-    } else {
-      Alert.alert(title, message);
-    }
-  };
-
-  const handleSubmitReview = () => {
+  const handleSubmitReview = async () => {
     if (!user) {
       showNotice("Login Diperlukan", "Silakan login untuk memberi penilaian.");
       router.push("/(auth)/login");
@@ -210,20 +247,33 @@ export default function OwnerProfileScreen() {
       );
       return;
     }
+    if (!eligibleReviewOrder) {
+      showNotice(
+        "Belum Memenuhi Syarat Ulasan",
+        "Penilaian hanya dapat dikirim setelah Anda memiliki transaksi sewa berstatus Selesai Dikembalikan yang belum diulas."
+      );
+      return;
+    }
     const cleanComment = draftComment.trim();
     if (!cleanComment) {
       showNotice("Ulasan Kosong", "Tuliskan komentar penilaian terlebih dahulu.");
       return;
     }
 
-    addOwnerReview({
+    const res = await addOwnerReview({
       ownerEmail: normalizedOwnerEmail,
-      itemId: fromItemId || ownerProducts[0]?.id,
-      itemName:
-        selectedReviewItemName || fromItemName || ownerProducts[0]?.name,
+      orderId: eligibleReviewOrder.id,
+      itemId: eligibleReviewOrder.itemId,
+      itemName: selectedReviewItemName || eligibleReviewOrder.name,
       rating: draftRating,
       comment: cleanComment,
+      order: eligibleReviewOrder,
     });
+
+    if (!res.ok) {
+      showNotice("Penilaian Ditolak", res.error ?? "Gagal menyimpan penilaian.");
+      return;
+    }
 
     setDraftComment("");
     setDraftRating(5);
@@ -470,8 +520,8 @@ export default function OwnerProfileScreen() {
               </View>
             </View>
 
-            {/* Form Tulis Penilaian */}
-            {!isViewingSelf ? (
+            {/* Form Tulis Penilaian (hanya terbuka untuk pesanan selesai yang terverifikasi) */}
+            {!isViewingSelf && eligibleReviewOrder ? (
               <View style={styles.reviewFormCard}>
                 <Text style={styles.formTitle}>
                   Beri Penilaian &amp; Rating untuk {resolvedOwnerName}
@@ -536,7 +586,7 @@ export default function OwnerProfileScreen() {
 
                 <TouchableOpacity
                   style={styles.submitReviewBtn}
-                  onPress={handleSubmitReview}
+                  onPress={() => void handleSubmitReview()}
                 >
                   <Ionicons name="send" size={16} color="#ffffff" />
                   <Text style={styles.submitReviewBtnText}>

@@ -15,33 +15,44 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import QrisPaymentModal from "../../components/QrisPaymentModal";
 import { formatRupiah } from "../../constants/data";
 import { useAuth } from "../../context/AuthContext";
 import { CartItem, useCart } from "../../context/CartContext";
 import { useNotifications } from "../../context/NotificationContext";
 import {
-  generateOrderKey,
   generateReceiptNumber,
   usePlatform,
 } from "../../context/PlatformContext";
-import { createRentalOrder, useRentals } from "../../context/RentalContext";
+import { useRentals } from "../../context/RentalContext";
+import { uploadMediaToCloudStrict } from "../../lib/mediaUpload";
 import {
   formatRentalDate,
   notifyOwnerOfIncomingRental,
   requestNotificationPermission,
   sendRentalSuccessNotification,
 } from "../../lib/notifications";
+import {
+  calculateRentalTotal,
+  generateUniqueId,
+  ORDER_STATUS_LABELS,
+  PAYMENT_STATUS_LABELS,
+} from "../../lib/rentalDomain";
 import { colors, styles } from "../../theme/styles";
 
 export default function Keranjang() {
   const { user } = useAuth();
-  const { cartItems, removeFromCart, clearCart } = useCart();
+  const {
+    cartItems,
+    removeFromCart,
+    removeCartItems,
+    updateCartItemSnapshot,
+  } = useCart();
   const { addRentalNotification } = useNotifications();
-  const { addOrder } = useRentals();
+  const { submitRentalRequest } = useRentals();
   const {
     myListings,
     isCurrentUserBlocked,
+    applyItemDiscount,
     saveOrderExtra,
     submitKtpVerification,
   } = usePlatform();
@@ -53,13 +64,8 @@ export default function Keranjang() {
   } | null>(null);
   const [agreedTerms, setAgreedTerms] = useState(false);
   const [selfieKtpUri, setSelfieKtpUri] = useState<string | null>(null);
-  const [qrisCheckout, setQrisCheckout] = useState<{
-    mode: "single" | "all";
-    target?: CartItem;
-    ktpPhotoUri: string;
-    refCode: string;
-  } | null>(null);
-  const [isProcessingPayment, setIsProcessingPayment] = useState(false);
+  const [selfieKtpBase64, setSelfieKtpBase64] = useState<string | null>(null);
+  const [isSubmittingCheckout, setIsSubmittingCheckout] = useState(false);
 
   const showAlert = (title: string, message: string) => {
     if (Platform.OS === "web") {
@@ -70,6 +76,14 @@ export default function Keranjang() {
   };
 
   const openCheckoutModal = (mode: "single" | "all", target?: CartItem) => {
+    if (!user) {
+      showAlert(
+        "Login Diperlukan",
+        "Silakan masuk terlebih dahulu untuk mengajukan penyewaan."
+      );
+      router.push("/(auth)/login");
+      return;
+    }
     if (isCurrentUserBlocked) {
       showAlert(
         "Akun Diblokir",
@@ -79,6 +93,7 @@ export default function Keranjang() {
     }
     setAgreedTerms(false);
     setSelfieKtpUri(null);
+    setSelfieKtpBase64(null);
     setPendingCheckout({ mode, target });
   };
 
@@ -101,15 +116,18 @@ export default function Keranjang() {
         source === "camera"
           ? await ImagePicker.launchCameraAsync({
               mediaTypes: ["images"],
-              quality: 0.7,
+              quality: 0.55,
+              base64: true,
             })
           : await ImagePicker.launchImageLibraryAsync({
               mediaTypes: ["images"],
-              quality: 0.7,
+              quality: 0.55,
+              base64: true,
             });
 
       if (!result.canceled && result.assets.length > 0) {
         setSelfieKtpUri(result.assets[0].uri);
+        setSelfieKtpBase64(result.assets[0].base64 ?? null);
       }
     } catch {
       showAlert("Gagal", "Tidak dapat mengambil foto selfie + KTP.");
@@ -117,18 +135,19 @@ export default function Keranjang() {
   };
 
   const notifyCheckoutSuccess = async (
-    itemsToRecord: { itemName: string; categoryName: string }[],
+    itemsToRecord: { itemName: string; categoryName: string; status: string }[],
     summaryItemName: string,
-    summaryCategoryName: string
+    summaryCategoryName: string,
+    summaryStatus: string
   ) => {
     const rentalDate = formatRentalDate();
 
-    itemsToRecord.forEach(({ itemName, categoryName }) => {
+    itemsToRecord.forEach(({ itemName, categoryName, status }) => {
       addRentalNotification({
         itemName,
         categoryName,
         rentalDate,
-        status: "Berhasil Disewa",
+        status,
       });
     });
 
@@ -139,212 +158,268 @@ export default function Keranjang() {
       itemName: summaryItemName,
       categoryName: summaryCategoryName,
       rentalDate,
-      status: "Berhasil Disewa",
+      status: summaryStatus,
     });
   };
 
-  const processCheckoutSingle = async (
-    cartItem: CartItem,
-    ktpPhotoUri: string
-  ) => {
-    const createdId = await addOrder(
-      createRentalOrder(
-        cartItem.item,
-        cartItem.categoryName,
-        cartItem.durationDays
-      )
-    );
-    const orderKey = createdId ?? generateOrderKey();
-    const receiptNumber = generateReceiptNumber();
-    const renterName =
-      user?.user_metadata?.full_name || user?.email?.split("@")[0] || "Pengguna";
-    const renterEmail = user?.email || "pengguna@sewakuy.id";
+  const validateCartSnapshotsBeforeSubmit = (targets: CartItem[]): boolean => {
+    const normalizedMe = user?.email?.trim().toLowerCase() ?? "";
+    let priceAdjusted = false;
 
-    saveOrderExtra({
-      orderKey,
-      receiptNumber,
-      itemId: cartItem.item.id,
-      itemName: cartItem.item.name,
-      categoryName: cartItem.categoryName,
-      renterName,
-      renterEmail,
-      durationDays: cartItem.durationDays,
-      pricePerDay: cartItem.item.pricePerDay,
-      totalPrice: cartItem.totalPrice,
-      rentedAt: new Date().toISOString(),
-      agreedTerms: true,
-      paymentMethod: "QRIS (Lunas)",
-      selfieKtpUri: ktpPhotoUri,
-      rentalStatus: "Sedang Disewa",
-    });
+    for (const ci of targets) {
+      const matchedListing = myListings.find((l) => l.id === ci.item.id);
+      if (matchedListing) {
+        if (
+          matchedListing.ownerId === user?.id ||
+          matchedListing.ownerEmail.trim().toLowerCase() === normalizedMe
+        ) {
+          showAlert(
+            "Akses Ditolak",
+            `Anda tidak dapat menyewa barang milik Anda sendiri ("${ci.item.name}").`
+          );
+          return false;
+        }
+        if (
+          matchedListing.status !== "approved" ||
+          matchedListing.availability === "Sedang Disewa"
+        ) {
+          showAlert(
+            "Barang Tidak Tersedia",
+            `"${ci.item.name}" saat ini sedang disewa atau menunggu moderasi Admin.`
+          );
+          return false;
+        }
+      }
 
-    submitKtpVerification({
-      orderId: orderKey,
-      itemName: cartItem.item.name,
-      selfieKtpUri: ktpPhotoUri,
-    });
-
-    if (createdId) {
-      await notifyCheckoutSuccess(
-        [{ itemName: cartItem.item.name, categoryName: cartItem.categoryName }],
-        cartItem.item.name,
-        cartItem.categoryName
+      const freshItem = applyItemDiscount(
+        matchedListing
+          ? {
+              ...ci.item,
+              pricePerDay: matchedListing.pricePerDay,
+              discountPercent: matchedListing.discountPercent,
+            }
+          : ci.item
       );
-
-      const ownerListing = myListings.find(
-        (listing) => listing.id === cartItem.item.id
+      const freshTotal = calculateRentalTotal(
+        freshItem.pricePerDay,
+        ci.durationDays
       );
-      if (
-        ownerListing &&
-        ownerListing.ownerEmail.trim().toLowerCase() !==
-          renterEmail.trim().toLowerCase()
-      ) {
-        void notifyOwnerOfIncomingRental({
-          ownerEmail: ownerListing.ownerEmail,
-          ownerPushToken: ownerListing.ownerPushToken,
-          renterName,
-          renterEmail,
-          itemId: cartItem.item.id,
-          itemName: cartItem.item.name,
-          categoryName: cartItem.categoryName,
-          durationDays: cartItem.durationDays,
-          totalPrice: cartItem.totalPrice,
-          rentalDate: formatRentalDate(),
+      if (freshTotal !== ci.totalPrice) {
+        updateCartItemSnapshot(ci.id, {
+          item: freshItem,
+          totalPrice: freshTotal,
         });
+        priceAdjusted = true;
       }
     }
 
-    removeFromCart(cartItem.id);
-
-    if (Platform.OS === "web") {
-      alert(
-        `${cartItem.item.name} berhasil disewa!\nNo. Bukti Sewa: ${receiptNumber}`
+    if (priceAdjusted) {
+      showAlert(
+        "Harga Promo / Tarif Diperbarui",
+        "Tarif atau diskon barang di keranjang baru saja berubah. Harga keranjang telah diperbarui; silakan periksa kembali lalu kirim ulang pengajuan."
       );
-      router.push("/(tabs)/sewa-saya");
-    } else {
-      Alert.alert(
-        "Sewa Berhasil",
-        `${cartItem.item.name} berhasil disewa.\nNo. Bukti Sewa: ${receiptNumber}`,
-        [
-          {
-            text: "Ke Pesanan Saya",
-            onPress: () => router.push("/(tabs)/sewa-saya"),
-          },
-          {
-            text: "Lihat Bukti Sewa",
-            onPress: () =>
-              router.push({
-                pathname: "/receipt/[orderId]",
-                params: { orderId: orderKey },
-              }),
-          },
-        ]
-      );
+      return false;
     }
+
+    return true;
   };
 
-  const processCheckoutAll = async (ktpPhotoUri: string) => {
-    const renterName =
-      user?.user_metadata?.full_name || user?.email?.split("@")[0] || "Pengguna";
-    const renterEmail = user?.email || "pengguna@sewakuy.id";
+  const submitCartTargets = async (targets: CartItem[]) => {
+    if (!selfieKtpUri || targets.length === 0 || isSubmittingCheckout) return;
+    if (!validateCartSnapshotsBeforeSubmit(targets)) return;
 
-    const createdIds = await Promise.all(
-      cartItems.map((cartItem) =>
-        addOrder(
-          createRentalOrder(
-            cartItem.item,
-            cartItem.categoryName,
-            cartItem.durationDays
-          )
-        )
-      )
-    );
-
-    cartItems.forEach((cartItem, index) => {
-      const orderKey = createdIds[index] ?? generateOrderKey();
-      saveOrderExtra({
-        orderKey,
-        receiptNumber: generateReceiptNumber(),
-        itemId: cartItem.item.id,
-        itemName: cartItem.item.name,
-        categoryName: cartItem.categoryName,
-        renterName,
-        renterEmail,
-        durationDays: cartItem.durationDays,
-        pricePerDay: cartItem.item.pricePerDay,
-        totalPrice: cartItem.totalPrice,
-        rentedAt: new Date().toISOString(),
-        agreedTerms: true,
-        paymentMethod: "QRIS (Lunas)",
-        selfieKtpUri: ktpPhotoUri,
-        rentalStatus: "Sedang Disewa",
+    setIsSubmittingCheckout(true);
+    try {
+      const ktpUpload = await uploadMediaToCloudStrict(selfieKtpUri, "ktp", {
+        base64: selfieKtpBase64,
+        ownerUserId: user?.id,
       });
 
-      submitKtpVerification({
-        orderId: orderKey,
-        itemName: cartItem.item.name,
-        selfieKtpUri: ktpPhotoUri,
-      });
-    });
+      if (!ktpUpload.ok) {
+        showAlert("Unggah KTP Gagal", ktpUpload.error);
+        return;
+      }
 
-    const savedItems = cartItems.filter((_, index) => Boolean(createdIds[index]));
-    if (savedItems.length > 0) {
-      const itemNames = savedItems.map((c) => c.item.name).join(", ");
-      const categoryNames = Array.from(
-        new Set(savedItems.map((c) => c.categoryName))
-      ).join(", ");
-      await notifyCheckoutSuccess(
-        savedItems.map((c) => ({
-          itemName: c.item.name,
-          categoryName: c.categoryName,
-        })),
-        itemNames,
-        categoryNames
-      );
+      const renterName =
+        user?.user_metadata?.full_name ||
+        user?.email?.split("@")[0] ||
+        "Pengguna";
+      const renterEmail = user?.email || "pengguna@sewakuy.id";
 
-      const rentalDate = formatRentalDate();
-      savedItems.forEach((cartItem) => {
-        const ownerListing = myListings.find(
-          (listing) => listing.id === cartItem.item.id
-        );
-        if (
-          ownerListing &&
-          ownerListing.ownerEmail.trim().toLowerCase() !==
-            renterEmail.trim().toLowerCase()
-        ) {
-          void notifyOwnerOfIncomingRental({
-            ownerEmail: ownerListing.ownerEmail,
-            ownerPushToken: ownerListing.ownerPushToken,
-            renterName,
-            renterEmail,
+      const succeededCartIds: string[] = [];
+      const succeededOrders: {
+        orderId: string;
+        receiptNumber: string;
+        itemName: string;
+        categoryName: string;
+        statusLabel: string;
+      }[] = [];
+      const failedItems: { name: string; error: string }[] = [];
+
+      for (const cartItem of targets) {
+        const ownerListing = myListings.find((l) => l.id === cartItem.item.id);
+        const startAt =
+          cartItem.scheduledStartAt &&
+          Date.parse(cartItem.scheduledStartAt) > Date.now()
+            ? cartItem.scheduledStartAt
+            : new Date(Date.now() + 20 * 60_000).toISOString();
+
+        const res = await submitRentalRequest({
+          item: cartItem.item,
+          categoryName: cartItem.categoryName,
+          durationDays: cartItem.durationDays,
+          scheduledStartAt: startAt,
+          agreedTerms: true,
+          ownerId: ownerListing?.ownerId,
+          ownerEmail:
+            ownerListing?.ownerEmail ??
+            cartItem.item.storeEmail ??
+            "official@sewakuy.id",
+          ownerName:
+            ownerListing?.ownerName ??
+            cartItem.item.storeName ??
+            "Mitra Sewakuy Official",
+          discountPercent: cartItem.item.discountPercent,
+          idempotencyKey: generateUniqueId(`cart_${cartItem.item.id}`),
+        });
+
+        if (res.ok) {
+          succeededCartIds.push(cartItem.id);
+          const officialOrder = res.order;
+          const receiptNum =
+            officialOrder.receiptNumber || generateReceiptNumber();
+
+          saveOrderExtra({
+            orderKey: officialOrder.id,
+            receiptNumber: receiptNum,
             itemId: cartItem.item.id,
             itemName: cartItem.item.name,
             categoryName: cartItem.categoryName,
+            renterName,
+            renterEmail,
             durationDays: cartItem.durationDays,
+            pricePerDay: cartItem.item.pricePerDay,
             totalPrice: cartItem.totalPrice,
-            rentalDate,
+            rentedAt: officialOrder.confirmedAt,
+            agreedTerms: true,
+            paymentMethod: PAYMENT_STATUS_LABELS[officialOrder.paymentStatus],
+            rentalStatus: "Sedang Disewa",
           });
+
+          submitKtpVerification({
+            orderId: officialOrder.id,
+            itemName: cartItem.item.name,
+            selfieKtpUri: ktpUpload.uri,
+            attemptNumber: 1,
+          });
+
+          if (
+            !res.isDuplicate &&
+            ownerListing &&
+            ownerListing.ownerEmail.trim().toLowerCase() !==
+              renterEmail.trim().toLowerCase()
+          ) {
+            void notifyOwnerOfIncomingRental({
+              ownerEmail: ownerListing.ownerEmail,
+              ownerPushToken: ownerListing.ownerPushToken,
+              renterName,
+              renterEmail,
+              itemId: cartItem.item.id,
+              itemName: cartItem.item.name,
+              categoryName: cartItem.categoryName,
+              durationDays: cartItem.durationDays,
+              totalPrice: cartItem.totalPrice,
+              rentalDate: formatRentalDate(new Date(startAt)),
+            });
+          }
+
+          succeededOrders.push({
+            orderId: officialOrder.id,
+            receiptNumber: receiptNum,
+            itemName: cartItem.item.name,
+            categoryName: cartItem.categoryName,
+            statusLabel: ORDER_STATUS_LABELS[officialOrder.orderStatus],
+          });
+        } else {
+          failedItems.push({ name: cartItem.item.name, error: res.error });
         }
-      });
-    }
+      }
 
-    clearCart();
+      if (succeededCartIds.length > 0) {
+        if (targets.length === 1) {
+          removeFromCart(succeededCartIds[0]);
+        } else {
+          removeCartItems(succeededCartIds);
+        }
 
-    if (Platform.OS === "web") {
-      alert("Semua barang di keranjang berhasil disewa!");
-      router.push("/(tabs)/sewa-saya");
-    } else {
-      Alert.alert(
-        "Sewa Berhasil",
-        "Semua barang di keranjang berhasil dipesan dan E-Receipt telah dibuat.",
-        [
-          {
-            text: "Ke Pesanan Saya",
-            onPress: () => router.push("/(tabs)/sewa-saya"),
-          },
-          { text: "Tutup", style: "cancel" },
-        ]
-      );
+        const itemNames = succeededOrders.map((o) => o.itemName).join(", ");
+        const categoryNames = Array.from(
+          new Set(succeededOrders.map((o) => o.categoryName))
+        ).join(", ");
+        await notifyCheckoutSuccess(
+          succeededOrders.map((o) => ({
+            itemName: o.itemName,
+            categoryName: o.categoryName,
+            status: o.statusLabel,
+          })),
+          itemNames,
+          categoryNames,
+          succeededOrders[0].statusLabel
+        );
+      }
+
+      setPendingCheckout(null);
+
+      if (succeededOrders.length === 0) {
+        showAlert(
+          "Pengajuan Sewa Gagal",
+          failedItems.map((f) => `• ${f.name}: ${f.error}`).join("\n")
+        );
+        return;
+      }
+
+      if (failedItems.length > 0) {
+        showAlert(
+          "Sebagian Berhasil Diajukan",
+          `${succeededOrders.length} barang berhasil dikirim untuk verifikasi KTP, ${failedItems.length} barang tetap di keranjang karena gagal:\n` +
+            failedItems.map((f) => `• ${f.name}: ${f.error}`).join("\n")
+        );
+        return;
+      }
+
+      if (Platform.OS === "web") {
+        alert(
+          `${succeededOrders.length} pengajuan sewa dikirim!\nNo. Pesanan: ${succeededOrders[0].receiptNumber}\nMenunggu verifikasi KTP Admin & persetujuan pemilik.`
+        );
+        router.push("/(tabs)/sewa-saya");
+      } else {
+        Alert.alert(
+          "Pengajuan Sewa Terkirim",
+          targets.length === 1
+            ? `${succeededOrders[0].itemName} diajukan (No. ${succeededOrders[0].receiptNumber}).\nMenunggu verifikasi KTP Admin & persetujuan pemilik sebelum pembayaran QRIS dibuka.`
+            : `${succeededOrders.length} barang berhasil diajukan untuk verifikasi KTP & persetujuan pemilik.`,
+          [
+            {
+              text: "Ke Pesanan Saya",
+              onPress: () => router.push("/(tabs)/sewa-saya"),
+            },
+            ...(targets.length === 1
+              ? [
+                  {
+                    text: "Lihat Detail Pesanan",
+                    onPress: () =>
+                      router.push({
+                        pathname: "/receipt/[orderId]",
+                        params: { orderId: succeededOrders[0].orderId },
+                      }),
+                  },
+                ]
+              : []),
+          ]
+        );
+      }
+    } finally {
+      setIsSubmittingCheckout(false);
     }
   };
 
@@ -365,31 +440,11 @@ export default function Keranjang() {
       return;
     }
 
-    const current = pendingCheckout;
-    const photo = selfieKtpUri;
-    setPendingCheckout(null);
-    setQrisCheckout({
-      mode: current.mode,
-      target: current.target,
-      ktpPhotoUri: photo,
-      refCode: generateReceiptNumber(),
-    });
-  };
-
-  const handleConfirmQrisCartPayment = async () => {
-    if (!qrisCheckout) return;
-    setIsProcessingPayment(true);
-    try {
-      const current = qrisCheckout;
-      setQrisCheckout(null);
-      if (current.mode === "single" && current.target) {
-        await processCheckoutSingle(current.target, current.ktpPhotoUri);
-      } else {
-        await processCheckoutAll(current.ktpPhotoUri);
-      }
-    } finally {
-      setIsProcessingPayment(false);
-    }
+    const targets =
+      pendingCheckout.mode === "single" && pendingCheckout.target
+        ? [pendingCheckout.target]
+        : cartItems;
+    void submitCartTargets(targets);
   };
 
   const totalAllPrice = cartItems.reduce((sum, item) => sum + item.totalPrice, 0);
@@ -671,35 +726,21 @@ export default function Keranjang() {
                   borderRadius: 12,
                   alignItems: "center",
                   marginTop: 6,
+                  opacity: isSubmittingCheckout ? 0.5 : 1,
                 }}
+                disabled={isSubmittingCheckout}
                 onPress={handleConfirmModalCheckout}
               >
                 <Text style={{ color: "#3b2300", fontSize: 14, fontWeight: "800" }}>
-                  Lanjut ke Pembayaran QRIS
+                  {isSubmittingCheckout
+                    ? "Mengirim Pengajuan..."
+                    : "Ajukan Sewa & Verifikasi"}
                 </Text>
               </TouchableOpacity>
             </ScrollView>
           </View>
         </View>
       </Modal>
-
-      <QrisPaymentModal
-        visible={qrisCheckout !== null}
-        itemName={
-          qrisCheckout?.mode === "single" && qrisCheckout.target
-            ? qrisCheckout.target.item.name
-            : `${cartItems.length} Barang di Keranjang`
-        }
-        totalPrice={
-          qrisCheckout?.mode === "single" && qrisCheckout.target
-            ? qrisCheckout.target.totalPrice
-            : totalAllPrice
-        }
-        referenceCode={qrisCheckout?.refCode ?? ""}
-        isSubmitting={isProcessingPayment}
-        onCancel={() => setQrisCheckout(null)}
-        onConfirmPaid={() => void handleConfirmQrisCartPayment()}
-      />
     </SafeAreaView>
   );
 }

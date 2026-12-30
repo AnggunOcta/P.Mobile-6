@@ -31,8 +31,18 @@ import {
   type RentalNotificationItem,
 } from "../context/NotificationContext";
 import { usePlatform } from "../context/PlatformContext";
-import { useRentals } from "../context/RentalContext";
+import { useRentals, type RentalOrder } from "../context/RentalContext";
 import { openLocationInMaps } from "../lib/location";
+import {
+  PRIVATE_KTP_PREFIX,
+  resolveSignedPrivateMediaUrl,
+} from "../lib/mediaUpload";
+import {
+  assessOrderLateness,
+  isDemoEntityId,
+  ORDER_STATUS_LABELS,
+  PAYMENT_STATUS_LABELS,
+} from "../lib/rentalDomain";
 import { colors } from "../theme/styles";
 
 type AdminTab = "ktp" | "barang" | "laporan" | "akun";
@@ -68,9 +78,14 @@ type MonitoredTransaction = {
   rentedAt: string;
   dueDateIso: string;
   isOverdue: boolean;
+  overdueHours: number;
   overdueDays: number;
   rentalStatus: "Sedang Disewa" | "Selesai Dikembalikan";
+  orderStatusLabel: string;
+  paymentStatus: string;
   paymentMethod?: string;
+  isDemo: boolean;
+  rawOrder?: RentalOrder;
 };
 
 const DISCOUNT_PRESETS = [0, 10, 15, 20, 30, 50];
@@ -82,7 +97,7 @@ interface AdminPanelProps {
 export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps) {
   const router = useRouter();
   const { tab: tabParam } = useLocalSearchParams<{ tab?: string }>();
-  const { user, isAdmin } = useAuth();
+  const { user, isAdmin, isRoleLoading } = useAuth();
   const {
     notifications,
     unreadCount,
@@ -90,15 +105,24 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
     markAllAsRead,
     refreshNotifications,
   } = useNotifications();
-  const { orders, isLoading: isRefreshingOrders, refreshOrders } = useRentals();
+  const {
+    orders,
+    allOrders,
+    isLoading: isRefreshingOrders,
+    refreshOrders,
+    applyKtpDecisionOnOrder,
+    adminResolveDispute,
+  } = useRentals();
   const {
     verifications,
     reviewKtpVerification,
+    refreshVerifications,
     myListings,
     isRefreshingListings,
     isRefreshingUsers,
     refreshListings,
     refreshManagedUsers,
+    refreshReports,
     moderateListing,
     deleteOwnerListing,
     orderExtras,
@@ -124,9 +148,40 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
   >(null);
   const [showNotifModal, setShowNotifModal] = useState(false);
   const [previewMedia, setPreviewMedia] = useState<MediaPreviewTarget>(null);
+  const [resolvedKtpUrls, setResolvedKtpUrls] = useState<Record<string, string>>(
+    {}
+  );
   const [referenceTimeMs, setReferenceTimeMs] = useState<number>(() =>
     Date.now()
   );
+
+  // Selesaikan signed URL privat untuk antrean verifikasi KTP khusus Admin
+  useEffect(() => {
+    if (!isAdmin || isRoleLoading) return;
+    let active = true;
+
+    void Promise.all(
+      verifications.map(async (ver) => {
+        if (!ver.selfieKtpUri) return [ver.id, ""] as const;
+        if (ver.selfieKtpUri.startsWith(PRIVATE_KTP_PREFIX)) {
+          const signed = await resolveSignedPrivateMediaUrl(ver.selfieKtpUri);
+          return [ver.id, signed ?? ""] as const;
+        }
+        return [ver.id, ver.selfieKtpUri] as const;
+      })
+    ).then((pairs) => {
+      if (!active) return;
+      const next: Record<string, string> = {};
+      pairs.forEach(([id, url]) => {
+        if (url) next[id] = url;
+      });
+      setResolvedKtpUrls(next);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, isRoleLoading, verifications]);
 
   // Jika Admin masuk lewat klik notifikasi (?tab=ktp|barang|laporan|akun), langsung buka tab terkait
   useEffect(() => {
@@ -150,6 +205,8 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
       refreshListings(),
       refreshOrders(),
       refreshManagedUsers(),
+      refreshVerifications(),
+      refreshReports(),
       refreshNotifications(),
     ]);
   };
@@ -216,21 +273,26 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
     setCustomDiscountText(currentDiscount > 0 ? String(currentDiscount) : "");
   };
 
-  const handleApplyDiscount = (percent: number) => {
+  const handleApplyDiscount = async (percent: number) => {
     if (!discountModal) return;
     const clamped = Math.min(80, Math.max(0, Math.round(percent)));
-    setItemDiscount(discountModal.id, clamped);
+    const target = discountModal;
+    const res = await setItemDiscount(target.id, clamped);
     setDiscountModal(null);
     setCustomDiscountText("");
+    if (!res.ok) {
+      showNotice("Gagal Mengatur Diskon", res.error ?? "Terjadi kesalahan.");
+      return;
+    }
     showNotice(
       clamped > 0 ? "Diskon Promo Aktif" : "Diskon Dihapus",
       clamped > 0
-        ? `Produk "${discountModal.name}" kini mendapat diskon ${clamped}% di katalog Sewakuy.`
-        : `Promo diskon untuk "${discountModal.name}" telah dinonaktifkan.`
+        ? `Produk "${target.name}" kini mendapat diskon ${clamped}% di katalog Sewakuy.`
+        : `Promo diskon untuk "${target.name}" telah dinonaktifkan.`
     );
   };
 
-  const handleConfirmModalInput = () => {
+  const handleConfirmModalInput = async () => {
     if (!inputModal) return;
     const cleaned = modalReasonText.trim();
     if (!cleaned) {
@@ -238,34 +300,63 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
       return;
     }
 
-    if (inputModal.type === "reject_ktp") {
-      reviewKtpVerification(inputModal.id, "rejected", cleaned);
-      showNotice(
-        "Pengajuan KTP Ditolak",
-        `Penolakan untuk ${inputModal.title} dicatat dengan alasan: "${cleaned}".`
-      );
-    } else if (inputModal.type === "note_listing") {
-      moderateListing(inputModal.id, "rejected", cleaned);
-      showNotice(
-        "Catatan Moderasi Tersimpan",
-        `Catatan untuk ${inputModal.title}: "${cleaned}".`
-      );
-    } else if (inputModal.type === "warn_user") {
-      warnUserAccount(inputModal.id, cleaned);
-      showNotice(
-        "Peringatan Dikirim",
-        `Akun ${inputModal.title} diberi peringatan (+1): "${cleaned}".`
-      );
-    } else if (inputModal.type === "warn_email") {
-      warnUserByEmail(inputModal.email, inputModal.name, cleaned);
-      showNotice(
-        "Peringatan Terkirim ke Akun",
-        `Peringatan batas pembayaran/sewa dikirim ke akun ${inputModal.name} (${inputModal.email}).`
-      );
-    }
-
+    const currentModal = inputModal;
     setInputModal(null);
     setModalReasonText("");
+
+    if (currentModal.type === "reject_ktp") {
+      const ver = verifications.find((v) => v.id === currentModal.id);
+      const res = await reviewKtpVerification(
+        currentModal.id,
+        "rejected",
+        cleaned
+      );
+      if (ver?.orderId) {
+        await applyKtpDecisionOnOrder(ver.orderId, "rejected", cleaned);
+      }
+      if (!res.ok) {
+        showNotice("Gagal Menolak KTP", res.error ?? "Gagal memproses di server.");
+        return;
+      }
+      showNotice(
+        "Pengajuan KTP Ditolak",
+        `Penolakan untuk ${currentModal.title} dicatat dengan alasan: "${cleaned}".`
+      );
+    } else if (currentModal.type === "note_listing") {
+      const res = await moderateListing(currentModal.id, "rejected", cleaned);
+      if (!res.ok) {
+        showNotice("Gagal Moderasi", res.error ?? "Gagal menyimpan moderasi.");
+        return;
+      }
+      showNotice(
+        "Catatan Moderasi Tersimpan",
+        `Catatan untuk ${currentModal.title}: "${cleaned}".`
+      );
+    } else if (currentModal.type === "warn_user") {
+      const res = await warnUserAccount(currentModal.id, cleaned);
+      if (!res.ok) {
+        showNotice("Gagal Mengirim Peringatan", res.error ?? "Gagal di server.");
+        return;
+      }
+      showNotice(
+        "Peringatan Dikirim",
+        `Akun ${currentModal.title} diberi peringatan (+1): "${cleaned}".`
+      );
+    } else if (currentModal.type === "warn_email") {
+      const res = await warnUserByEmail(
+        currentModal.email,
+        currentModal.name,
+        cleaned
+      );
+      if (!res.ok) {
+        showNotice("Gagal Mengirim Peringatan", res.error ?? "Gagal di server.");
+        return;
+      }
+      showNotice(
+        "Peringatan Terkirim ke Akun",
+        `Peringatan batas waktu/sewa dikirim ke akun ${currentModal.name} (${currentModal.email}).`
+      );
+    }
   };
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -288,16 +379,66 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
       };
     };
 
+    const sourceOrders = allOrders.length > 0 ? allOrders : orders;
+    sourceOrders.forEach((order) => {
+      seenIds.add(order.id);
+      const dueIso = order.dueAt ?? order.scheduledEndAt ?? order.confirmedAt;
+      const lateness = assessOrderLateness({
+        dueAtIso: order.dueAt ?? order.scheduledEndAt,
+        orderStatus: order.orderStatus,
+        referenceAtIso: order.returnRequestedAt ?? order.inspectedAt,
+        pricePerDay: order.pricePerDay,
+        nowMs: referenceTimeMs,
+      });
+      const overdueDays =
+        lateness.lateHours > 0 ? Math.ceil(lateness.lateHours / 24) : 0;
+
+      result.push({
+        id: order.id,
+        receiptNumber: order.receiptNumber,
+        itemId: order.itemId,
+        itemName: order.name,
+        renterUserId: order.userId || undefined,
+        renterName: order.renterName ?? "Penyewa Sewakuy",
+        renterEmail: order.renterEmail ?? "penyewa@sewakuy.id",
+        ownerName: order.ownerName ?? "Mitra Sewakuy Official",
+        ownerEmail: order.ownerEmail ?? "official@sewakuy.id",
+        pricePerDay: order.pricePerDay,
+        durationDays: order.durationDays,
+        totalPrice: order.totalPrice,
+        rentedAt: order.confirmedAt,
+        dueDateIso: dueIso,
+        isOverdue: lateness.isLate,
+        overdueHours: lateness.lateHours,
+        overdueDays,
+        rentalStatus:
+          order.orderStatus === "completed"
+            ? "Selesai Dikembalikan"
+            : "Sedang Disewa",
+        orderStatusLabel: ORDER_STATUS_LABELS[order.orderStatus],
+        paymentStatus: order.paymentStatus,
+        paymentMethod: PAYMENT_STATUS_LABELS[order.paymentStatus],
+        isDemo: Boolean(order.isDemo || isDemoEntityId(order.id)),
+        rawOrder: order,
+      });
+    });
+
     Object.values(orderExtras).forEach((extra) => {
+      if (seenIds.has(extra.orderKey)) return;
       const rentedMs = new Date(extra.rentedAt).getTime();
       const safeRentedMs = Number.isNaN(rentedMs) ? referenceTimeMs : rentedMs;
       const dueMs = safeRentedMs + extra.durationDays * 24 * 60 * 60 * 1000;
-      const isOverdue =
-        extra.rentalStatus !== "Selesai Dikembalikan" &&
-        dueMs < referenceTimeMs;
-      const overdueDays = isOverdue
-        ? Math.max(1, Math.ceil((referenceTimeMs - dueMs) / (24 * 60 * 60 * 1000)))
-        : 0;
+      const lateness = assessOrderLateness({
+        dueAtIso: new Date(dueMs).toISOString(),
+        orderStatus:
+          extra.rentalStatus === "Selesai Dikembalikan"
+            ? "completed"
+            : "active",
+        pricePerDay: extra.pricePerDay,
+        nowMs: referenceTimeMs,
+      });
+      const overdueDays =
+        lateness.lateHours > 0 ? Math.ceil(lateness.lateHours / 24) : 0;
       const owner = findOwnerInfo(extra.itemId);
 
       seenIds.add(extra.orderKey);
@@ -315,53 +456,14 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
         totalPrice: extra.totalPrice,
         rentedAt: extra.rentedAt,
         dueDateIso: new Date(dueMs).toISOString(),
-        isOverdue,
+        isOverdue: lateness.isLate,
+        overdueHours: lateness.lateHours,
         overdueDays,
         rentalStatus: extra.rentalStatus,
+        orderStatusLabel: extra.rentalStatus,
+        paymentStatus: extra.paymentMethod?.includes("Lunas") ? "paid" : "unpaid",
         paymentMethod: extra.paymentMethod,
-      });
-    });
-
-    orders.forEach((order) => {
-      if (seenIds.has(order.id)) return;
-      const rentedMs = new Date(order.confirmedAt).getTime();
-      const safeRentedMs = Number.isNaN(rentedMs) ? referenceTimeMs : rentedMs;
-      const dueMs = safeRentedMs + order.durationDays * 24 * 60 * 60 * 1000;
-      const isOverdue = dueMs < referenceTimeMs;
-      const overdueDays = isOverdue
-        ? Math.max(1, Math.ceil((referenceTimeMs - dueMs) / (24 * 60 * 60 * 1000)))
-        : 0;
-      const owner = findOwnerInfo(order.itemId);
-      const matchedRenter = order.userId
-        ? managedUsers.find((acc) => acc.id === order.userId)
-        : undefined;
-
-      result.push({
-        id: order.id,
-        itemId: order.itemId,
-        itemName: order.name,
-        renterUserId: order.userId,
-        renterName:
-          matchedRenter?.name ||
-          (order.userId === user?.id
-            ? user?.user_metadata?.full_name || "Penyewa Sewakuy"
-            : "Penyewa Sewakuy"),
-        renterEmail:
-          matchedRenter?.email ||
-          (order.userId === user?.id
-            ? user?.email || "penyewa@sewakuy.id"
-            : "penyewa@sewakuy.id"),
-        ownerName: owner.ownerName,
-        ownerEmail: owner.ownerEmail,
-        pricePerDay: order.pricePerDay,
-        durationDays: order.durationDays,
-        totalPrice: order.totalPrice,
-        rentedAt: order.confirmedAt,
-        dueDateIso: new Date(dueMs).toISOString(),
-        isOverdue,
-        overdueDays,
-        rentalStatus: "Sedang Disewa",
-        paymentMethod: "QRIS",
+        isDemo: Boolean(extra.isDemo || isDemoEntityId(extra.orderKey)),
       });
     });
 
@@ -369,7 +471,7 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
       if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
       return b.rentedAt.localeCompare(a.rentedAt);
     });
-  }, [orderExtras, orders, myListings, managedUsers, referenceTimeMs, user]);
+  }, [allOrders, orders, orderExtras, myListings, referenceTimeMs]);
 
   const selectedAccount = useMemo(() => {
     if (!selectedAccountEmail) return null;
@@ -474,6 +576,22 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
     renterCountByEmail,
   ]);
 
+  if (isRoleLoading) {
+    return (
+      <SafeAreaView style={styles.safe} edges={["top"]}>
+        <View style={styles.deniedBox}>
+          <View style={styles.deniedIcon}>
+            <Ionicons name="shield-checkmark-outline" size={34} color="#1d4ed8" />
+          </View>
+          <Text style={styles.deniedTitle}>Memverifikasi Akses Admin...</Text>
+          <Text style={styles.deniedDesc}>
+            Sedang memeriksa peran akun Anda langsung dari server Supabase.
+          </Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
   if (!isAdmin) {
     return (
       <SafeAreaView style={styles.safe} edges={["top"]}>
@@ -496,18 +614,29 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
     );
   }
 
+  const realTransactions = monitoredTransactions.filter((t) => !t.isDemo);
+  const demoCount = monitoredTransactions.length - realTransactions.length;
   const pendingKtpCount = verifications.filter(
-    (v) => v.status === "pending"
+    (v) => v.status === "pending" && !v.isDemo && !isDemoEntityId(v.id)
   ).length;
-  const openReportCount = reports.filter((r) => r.status !== "resolved").length;
-  const overdueTxCount = monitoredTransactions.filter((t) => t.isOverdue).length;
+  const openReportCount = reports.filter(
+    (r) => r.status !== "resolved" && !isDemoEntityId(r.id)
+  ).length;
+  const overdueTxCount = realTransactions.filter((t) => t.isOverdue).length;
   const activeDiscountCount = Object.values(itemDiscounts).filter(
     (pct) => pct > 0
   ).length;
-  const totalRevenue = monitoredTransactions.reduce(
-    (sum, tx) => sum + tx.totalPrice,
-    0
-  );
+  const paidRevenue = realTransactions
+    .filter((tx) => tx.paymentStatus === "paid")
+    .reduce((sum, tx) => sum + tx.totalPrice, 0);
+  const bookedRevenue = realTransactions
+    .filter(
+      (tx) =>
+        tx.rawOrder?.orderStatus !== "cancelled" &&
+        tx.rawOrder?.orderStatus !== "rejected" &&
+        tx.rawOrder?.orderStatus !== "expired"
+    )
+    .reduce((sum, tx) => sum + tx.totalPrice, 0);
 
   const navCards: {
     id: AdminTab;
@@ -629,9 +758,11 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
         <View style={styles.overviewCard}>
           <View style={styles.rowBetween}>
             <View>
-              <Text style={styles.overviewLabel}>Total Transaksi Terpantau</Text>
+              <Text style={styles.overviewLabel}>
+                Pendapatan Lunas (Non-Demo)
+              </Text>
               <Text style={styles.overviewAmount}>
-                {formatRupiah(totalRevenue)}
+                {formatRupiah(paidRevenue)}
               </Text>
             </View>
             <View style={styles.liveBadge}>
@@ -640,8 +771,9 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
             </View>
           </View>
           <Text style={styles.overviewSub}>
-            {user?.email ?? "admin@sewakuy.id"} • {orders.length} transaksi •{" "}
-            {myListings.length} barang tayang/moderasi
+            {user?.email ?? "admin@sewakuy.id"} • {realTransactions.length}{" "}
+            transaksi nyata (Booked: {formatRupiah(bookedRevenue)} • {demoCount}{" "}
+            demo dikecualikan)
           </Text>
         </View>
 
@@ -791,21 +923,27 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
                     </View>
                   </View>
 
-                  <TouchableOpacity
-                    onPress={() =>
-                      setPreviewMedia({
-                        type: "image",
-                        uri: ver.selfieKtpUri,
-                        title: `Selfie + KTP: ${ver.userName}`,
-                      })
-                    }
-                    activeOpacity={0.9}
-                  >
-                    <Image
-                      source={{ uri: ver.selfieKtpUri }}
-                      style={styles.previewImg}
-                    />
-                  </TouchableOpacity>
+                  {resolvedKtpUrls[ver.id] ? (
+                    <TouchableOpacity
+                      onPress={() =>
+                        setPreviewMedia({
+                          type: "image",
+                          uri: resolvedKtpUrls[ver.id],
+                          title: `Selfie + KTP: ${ver.userName}`,
+                        })
+                      }
+                      activeOpacity={0.9}
+                    >
+                      <Image
+                        source={{ uri: resolvedKtpUrls[ver.id] }}
+                        style={styles.previewImg}
+                      />
+                    </TouchableOpacity>
+                  ) : (
+                    <Text style={styles.adminActionNote}>
+                      Memuat tautan foto KTP privat berbatas waktu...
+                    </Text>
+                  )}
 
                   {ver.adminNote ? (
                     <Text style={styles.adminActionNote}>
@@ -816,12 +954,23 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
                   <View style={styles.actionRow}>
                     <TouchableOpacity
                       style={styles.approveBtn}
-                      onPress={() => {
-                        reviewKtpVerification(
+                      onPress={async () => {
+                        const res = await reviewKtpVerification(
                           ver.id,
                           "verified",
                           "Foto diri & jaminan KTP valid."
                         );
+                        if (ver.orderId) {
+                          await applyKtpDecisionOnOrder(
+                            ver.orderId,
+                            "verified",
+                            "Foto diri & jaminan KTP valid."
+                          );
+                        }
+                        if (!res.ok) {
+                          showNotice("Gagal", res.error ?? "Gagal memverifikasi.");
+                          return;
+                        }
                         showNotice(
                           "KTP Disetujui",
                           `Identitas ${ver.userName} berhasil diverifikasi.`
@@ -983,12 +1132,16 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
                       </TouchableOpacity>
                       <TouchableOpacity
                         style={styles.approveBtn}
-                        onPress={() => {
-                          moderateListing(
+                        onPress={async () => {
+                          const res = await moderateListing(
                             listing.id,
                             "approved",
                             "Foto asli, harga & lokasi sesuai."
                           );
+                          if (!res.ok) {
+                            showNotice("Gagal", res.error ?? "Gagal memoderasi.");
+                            return;
+                          }
                           showNotice(
                             "Barang Ditayangkan",
                             `${listing.name} kini tayang di katalog Beranda.`
@@ -1011,8 +1164,12 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
                       </TouchableOpacity>
                       <TouchableOpacity
                         style={styles.rejectBtn}
-                        onPress={() => {
-                          deleteOwnerListing(listing.id);
+                        onPress={async () => {
+                          const res = await deleteOwnerListing(listing.id);
+                          if (!res.ok) {
+                            showNotice("Gagal Menghapus", res.error ?? "Tidak dapat dihapus.");
+                            return;
+                          }
                           showNotice(
                             "Barang Dihapus",
                             `${listing.name} telah dihapus oleh Admin.`
@@ -1160,8 +1317,8 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
                           ]}
                         >
                           {tx.isOverdue
-                            ? `Lewat Batas ${tx.overdueDays} Hari`
-                            : tx.rentalStatus}
+                            ? `Lewat ${tx.overdueHours} Jam`
+                            : tx.orderStatusLabel}
                         </Text>
                       </View>
                     </View>
@@ -1180,6 +1337,11 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
                         {dueLabel}
                         {tx.paymentMethod ? ` • ${tx.paymentMethod}` : ""}
                       </Text>
+                      {tx.isDemo ? (
+                        <Text style={[styles.partyLine, { color: colors.muted }]}>
+                          [Data Demo — Tidak dihitung dalam omzet real]
+                        </Text>
+                      ) : null}
                     </View>
 
                     <View style={styles.actionRow}>
@@ -1209,6 +1371,30 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
                             : "Beri Peringatan Penyewa"}
                         </Text>
                       </TouchableOpacity>
+                      {tx.rawOrder?.orderStatus === "disputed" ? (
+                        <TouchableOpacity
+                          style={styles.approveBtn}
+                          onPress={() =>
+                            void adminResolveDispute(
+                              tx.id,
+                              "Sengketa diselesaikan oleh Admin"
+                            ).then((res) => {
+                              if (res.ok) {
+                                showNotice(
+                                  "Sengketa Ditutup",
+                                  `Pesanan ${tx.itemName} diselesaikan.`
+                                );
+                              } else {
+                                showNotice("Gagal", res.error);
+                              }
+                            })
+                          }
+                        >
+                          <Text style={styles.approveBtnText}>
+                            Selesaikan Sengketa
+                          </Text>
+                        </TouchableOpacity>
+                      ) : null}
                       <TouchableOpacity
                         style={styles.linkChipBtn}
                         onPress={() =>
@@ -1289,11 +1475,13 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
                     <TouchableOpacity
                       style={styles.warnBtn}
                       onPress={() =>
-                        updateReportStatus(
+                        void updateReportStatus(
                           rep.id,
                           "reviewed",
                           "Laporan sedang ditinjau oleh Admin."
-                        )
+                        ).then((res) => {
+                          if (!res.ok) showNotice("Gagal", res.error ?? "Gagal.");
+                        })
                       }
                     >
                       <Text style={styles.warnBtnText}>Tinjau</Text>
@@ -1301,11 +1489,13 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
                     <TouchableOpacity
                       style={styles.approveBtn}
                       onPress={() =>
-                        updateReportStatus(
+                        void updateReportStatus(
                           rep.id,
                           "resolved",
                           "Laporan telah ditindaklanjuti dan diselesaikan."
-                        )
+                        ).then((res) => {
+                          if (!res.ok) showNotice("Gagal", res.error ?? "Gagal.");
+                        })
                       }
                     >
                       <Text style={styles.approveBtnText}>
@@ -1484,8 +1674,12 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
                               ? styles.approveBtn
                               : styles.rejectBtn
                           }
-                          onPress={() => {
-                            toggleBlockUserAccount(acc.id);
+                          onPress={async () => {
+                            const res = await toggleBlockUserAccount(acc.id);
+                            if (!res.ok) {
+                              showNotice("Gagal", res.error ?? "Gagal memproses blokir.");
+                              return;
+                            }
                             showNotice(
                               acc.is_blocked
                                 ? "Akun Dipulihkan"
@@ -1989,8 +2183,12 @@ export default function AdminPanelScreen({ isTabView = false }: AdminPanelProps)
                           ? styles.approveBtn
                           : styles.rejectBtn
                       }
-                      onPress={() => {
-                        toggleBlockUserAccount(selectedAccount.id);
+                      onPress={async () => {
+                        const res = await toggleBlockUserAccount(selectedAccount.id);
+                        if (!res.ok) {
+                          showNotice("Gagal", res.error ?? "Gagal memproses blokir.");
+                          return;
+                        }
                         showNotice(
                           selectedAccount.is_blocked
                             ? "Akun Dipulihkan"

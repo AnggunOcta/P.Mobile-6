@@ -17,7 +17,6 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import type { UserRole } from "../../context/AuthContext";
 import { supabase } from "../../lib/supabase";
 
 const EMERALD = "#00B14F";
@@ -30,7 +29,6 @@ export default function LoginScreen() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
-  const [selectedRole, setSelectedRole] = useState<UserRole>("user");
   const [isRegistering, setIsRegistering] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [focusedField, setFocusedField] = useState<
@@ -164,15 +162,13 @@ export default function LoginScreen() {
 
     try {
       if (isRegistering) {
-        const { error } = await supabase.auth.signUp({
+        const displayName = name.trim() || cleanEmail.split("@")[0];
+        const { data: signUpData, error } = await supabase.auth.signUp({
           email: cleanEmail,
           password,
           options: {
             data: {
-              full_name: name.trim() || cleanEmail.split("@")[0],
-              role: selectedRole,
-              is_blocked: false,
-              warning_count: 0,
+              full_name: displayName,
             },
           },
         });
@@ -180,19 +176,18 @@ export default function LoginScreen() {
         if (error) {
           setErrorMessage(error.message);
         } else {
-          const displayName = name.trim() || cleanEmail.split("@")[0];
+          // Pendaftaran publik selalu menghasilkan pengguna biasa ('user') tanpa menimpa akun yang sudah ada
           void supabase
             .from("app_users")
             .upsert(
               {
+                auth_id: signUpData.user?.id ?? null,
                 email: cleanEmail.toLowerCase(),
                 name: displayName,
-                role: selectedRole,
-                is_blocked: false,
-                warning_count: 0,
+                role: "user",
                 last_login_at: new Date().toISOString(),
               },
-              { onConflict: "email" }
+              { onConflict: "email", ignoreDuplicates: true }
             )
             .then(() => undefined, () => undefined);
 
@@ -261,8 +256,14 @@ export default function LoginScreen() {
             {/* Brand Pill & Floating Rental Shelf / Illustration */}
             <View style={authStyles.headerTopBrand}>
               <View style={authStyles.brandPill}>
-                <View style={authStyles.brandDot} />
-                <Text style={authStyles.brandPillText}>Sewakuy</Text>
+                <Image
+                  source={require("../../../assets/images/splash-icon.png")}
+                  style={authStyles.brandLogo}
+                  resizeMode="contain"
+                />
+                <Text style={authStyles.brandPillText}>
+                  Sewakuy<Text style={{ color: EMERALD }}>.</Text>
+                </Text>
               </View>
             </View>
 
@@ -340,86 +341,32 @@ export default function LoginScreen() {
 
             <View style={authStyles.form}>
               {isRegistering ? (
-                <>
-                  <View style={authStyles.inputGroup}>
-                    <Text style={authStyles.label}>Nama Lengkap</Text>
-                    <View
-                      style={[
-                        authStyles.inputRow,
-                        focusedField === "name" && authStyles.inputRowFocused,
-                      ]}
-                    >
-                      <Ionicons
-                        name="person-outline"
-                        size={19}
-                        color={focusedField === "name" ? EMERALD : SLATE}
-                      />
-                      <TextInput
-                        style={authStyles.input}
-                        placeholder="Masukkan nama lengkap Anda"
-                        placeholderTextColor="#94a3b8"
-                        value={name}
-                        onChangeText={setName}
-                        onFocus={() => setFocusedField("name")}
-                        onBlur={() => setFocusedField(null)}
-                        autoCapitalize="words"
-                        editable={!isLoading}
-                      />
-                    </View>
+                <View style={authStyles.inputGroup}>
+                  <Text style={authStyles.label}>Nama Lengkap</Text>
+                  <View
+                    style={[
+                      authStyles.inputRow,
+                      focusedField === "name" && authStyles.inputRowFocused,
+                    ]}
+                  >
+                    <Ionicons
+                      name="person-outline"
+                      size={19}
+                      color={focusedField === "name" ? EMERALD : SLATE}
+                    />
+                    <TextInput
+                      style={authStyles.input}
+                      placeholder="Masukkan nama lengkap Anda"
+                      placeholderTextColor="#94a3b8"
+                      value={name}
+                      onChangeText={setName}
+                      onFocus={() => setFocusedField("name")}
+                      onBlur={() => setFocusedField(null)}
+                      autoCapitalize="words"
+                      editable={!isLoading}
+                    />
                   </View>
-
-                  <View style={authStyles.inputGroup}>
-                    <Text style={authStyles.label}>Peran Akun</Text>
-                    <View style={authStyles.roleRow}>
-                      <TouchableOpacity
-                        style={[
-                          authStyles.roleBtn,
-                          selectedRole === "user" && authStyles.roleBtnActive,
-                        ]}
-                        onPress={() => setSelectedRole("user")}
-                        disabled={isLoading}
-                      >
-                        <Ionicons
-                          name="person-outline"
-                          size={16}
-                          color={selectedRole === "user" ? EMERALD : SLATE}
-                        />
-                        <Text
-                          style={[
-                            authStyles.roleBtnText,
-                            selectedRole === "user" &&
-                              authStyles.roleBtnTextActive,
-                          ]}
-                        >
-                          Pengguna
-                        </Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={[
-                          authStyles.roleBtn,
-                          selectedRole === "admin" && authStyles.roleBtnActive,
-                        ]}
-                        onPress={() => setSelectedRole("admin")}
-                        disabled={isLoading}
-                      >
-                        <Ionicons
-                          name="shield-checkmark-outline"
-                          size={16}
-                          color={selectedRole === "admin" ? EMERALD : SLATE}
-                        />
-                        <Text
-                          style={[
-                            authStyles.roleBtnText,
-                            selectedRole === "admin" &&
-                              authStyles.roleBtnTextActive,
-                          ]}
-                        >
-                          Admin Platform
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-                </>
+                </View>
               ) : null}
 
               <View style={authStyles.inputGroup}>
@@ -633,11 +580,9 @@ const authStyles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#D1FAE5",
   },
-  brandDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: EMERALD,
+  brandLogo: {
+    width: 18,
+    height: 18,
   },
   brandPillText: {
     fontSize: 13,

@@ -6,7 +6,7 @@ import { useAuth } from "../../context/AuthContext";
 
 export default function TabLayout() {
   const { isAdmin } = useAuth();
-  const activeColor = isAdmin ? "#1e3a8a" : "#2e7d32";
+  const activeColor = isAdmin ? "#1E5F9A" : "#00B14F";
   const inactiveColor = "#8e8e93";
 
   return (

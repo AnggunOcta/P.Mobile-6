@@ -12,6 +12,8 @@ import {
   View,
 } from "react-native";
 import { formatRupiah } from "../constants/data";
+import type { PaymentStatus } from "../constants/types";
+import { isSimulationPaymentAllowed, PAYMENT_STATUS_LABELS } from "../lib/rentalDomain";
 import { colors } from "../theme/styles";
 
 interface Props {
@@ -19,9 +21,20 @@ interface Props {
   itemName: string;
   totalPrice: number;
   referenceCode: string;
+  paymentExpiresAt?: string | null;
+  paymentStatus?: PaymentStatus;
+  isSimulation?: boolean;
   isSubmitting?: boolean;
   onCancel: () => void;
+  onDismiss?: () => void;
   onConfirmPaid: () => void;
+}
+
+function computeRemainingSeconds(expiresAt?: string | null): number {
+  if (!expiresAt) return 900;
+  const targetMs = Date.parse(expiresAt);
+  if (Number.isNaN(targetMs)) return 900;
+  return Math.max(0, Math.floor((targetMs - Date.now()) / 1000));
 }
 
 export default function QrisPaymentModal({
@@ -29,23 +42,44 @@ export default function QrisPaymentModal({
   itemName,
   totalPrice,
   referenceCode,
+  paymentExpiresAt,
+  paymentStatus = "unpaid",
+  isSimulation = isSimulationPaymentAllowed(),
   isSubmitting = false,
   onCancel,
+  onDismiss,
   onConfirmPaid,
 }: Props) {
-  const [secondsLeft, setSecondsLeft] = useState(900);
+  const [secondsLeft, setSecondsLeft] = useState(() =>
+    computeRemainingSeconds(paymentExpiresAt)
+  );
   const [failedRefCode, setFailedRefCode] = useState<string | null>(null);
   const qrFailed = failedRefCode === referenceCode;
 
   useEffect(() => {
     if (!visible) return;
-    let remaining = 900;
+    const syncTimer = setTimeout(() => {
+      setSecondsLeft(computeRemainingSeconds(paymentExpiresAt));
+    }, 0);
     const interval = setInterval(() => {
-      remaining = remaining > 0 ? remaining - 1 : 0;
-      setSecondsLeft(remaining);
+      if (paymentExpiresAt) {
+        setSecondsLeft(computeRemainingSeconds(paymentExpiresAt));
+      } else {
+        setSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
+      }
     }, 1000);
-    return () => clearInterval(interval);
-  }, [visible, referenceCode]);
+    return () => {
+      clearTimeout(syncTimer);
+      clearInterval(interval);
+    };
+  }, [visible, referenceCode, paymentExpiresAt]);
+
+  const isExpired = paymentStatus === "expired" || secondsLeft <= 0;
+  const isPaid = paymentStatus === "paid";
+  const isPendingConfirmation = paymentStatus === "pending_confirmation";
+  const isConfirmDisabled =
+    isSubmitting || isExpired || isPaid || isPendingConfirmation;
+  const handleCloseModal = onDismiss ?? onCancel;
 
   const mins = String(Math.floor(secondsLeft / 60)).padStart(2, "0");
   const secs = String(secondsLeft % 60).padStart(2, "0");
@@ -57,26 +91,44 @@ export default function QrisPaymentModal({
     qrisPayload
   )}`;
 
+  const confirmLabel = isPaid
+    ? "Pembayaran Terverifikasi (Lunas)"
+    : isPendingConfirmation
+      ? "Menunggu Konfirmasi"
+      : isExpired
+        ? "Kode QRIS Kedaluwarsa"
+        : isSimulation
+          ? "Konfirmasi Simulasi QRIS"
+          : "Saya Sudah Bayar (Konfirmasi)";
+
   return (
     <Modal
       visible={visible}
       transparent
       animationType="slide"
-      onRequestClose={onCancel}
+      onRequestClose={handleCloseModal}
     >
       <View style={styles.overlay}>
         <View style={styles.card}>
           <View style={styles.header}>
             <View style={styles.qrisBadge}>
-              <Text style={styles.qrisBadgeText}>QRIS</Text>
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.title}>Pembayaran QRIS Sewakuy</Text>
-              <Text style={styles.subtitle}>
-                Scan dengan GoPay, OVO, DANA, ShopeePay, atau Mobile Banking
+              <Text style={styles.qrisBadgeText}>
+                {isSimulation ? "SIMULASI" : "QRIS"}
               </Text>
             </View>
-            <Pressable onPress={onCancel} hitSlop={8}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.title}>
+                {isSimulation
+                  ? "Simulasi Pembayaran QRIS"
+                  : "Pembayaran QRIS Sewakuy"}
+              </Text>
+              <Text style={styles.subtitle}>
+                {isSimulation
+                  ? "Mode simulasi/sandbox lokal (belum terhubung gateway bank asli)"
+                  : "Scan dengan GoPay, OVO, DANA, ShopeePay, atau Mobile Banking"}
+              </Text>
+            </View>
+            <Pressable onPress={handleCloseModal} hitSlop={8}>
               <Ionicons name="close" size={22} color={colors.text} />
             </Pressable>
           </View>
@@ -88,7 +140,11 @@ export default function QrisPaymentModal({
             <View style={styles.timerRow}>
               <Ionicons name="time-outline" size={16} color="#b91c1c" />
               <Text style={styles.timerText}>
-                Selesaikan pembayaran dalam {mins}:{secs}
+                {isPaid
+                  ? "Pembayaran tercatat Lunas"
+                  : isExpired
+                    ? "Batas waktu pembayaran habis (Kedaluwarsa)"
+                    : `Selesaikan pembayaran dalam ${mins}:${secs}`}
               </Text>
             </View>
 
@@ -122,6 +178,12 @@ export default function QrisPaymentModal({
                 </Text>
               </View>
               <View style={styles.summaryRow}>
+                <Text style={styles.summaryLabel}>Status</Text>
+                <Text style={styles.summaryValue} numberOfLines={1}>
+                  {PAYMENT_STATUS_LABELS[isExpired && !isPaid ? "expired" : paymentStatus]}
+                </Text>
+              </View>
+              <View style={styles.summaryRow}>
                 <Text style={styles.summaryLabel}>Total Tagihan</Text>
                 <Text style={styles.totalAmount}>
                   {formatRupiah(totalPrice)}
@@ -130,9 +192,9 @@ export default function QrisPaymentModal({
             </View>
 
             <TouchableOpacity
-              style={[styles.confirmBtn, isSubmitting && styles.disabledBtn]}
+              style={[styles.confirmBtn, isConfirmDisabled && styles.disabledBtn]}
               onPress={onConfirmPaid}
-              disabled={isSubmitting}
+              disabled={isConfirmDisabled}
               activeOpacity={0.85}
             >
               {isSubmitting ? (
@@ -144,17 +206,17 @@ export default function QrisPaymentModal({
                   color="#ffffff"
                 />
               )}
-              <Text style={styles.confirmBtnText}>
-                Saya Sudah Bayar (Konfirmasi)
-              </Text>
+              <Text style={styles.confirmBtnText}>{confirmLabel}</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
               style={styles.cancelBtn}
-              onPress={onCancel}
+              onPress={handleCloseModal}
               disabled={isSubmitting}
             >
-              <Text style={styles.cancelBtnText}>Batalkan Pembayaran</Text>
+              <Text style={styles.cancelBtnText}>
+                {onDismiss ? "Tutup (Bayar Nanti)" : "Batalkan Pembayaran"}
+              </Text>
             </TouchableOpacity>
           </ScrollView>
         </View>

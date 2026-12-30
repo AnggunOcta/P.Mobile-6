@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { AppState } from "react-native";
 import {
   getOwnerInboxStorageKey,
   showInstantLocalNotification,
@@ -106,17 +107,23 @@ const VALID_TYPES: InboxNotificationType[] = [
 function parseScreenAndTab(rawScreen?: string | null): {
   screen?: string;
   tab?: string;
+  orderId?: string;
 } {
   if (!rawScreen) return {};
   const [basePath, queryStr] = rawScreen.split("?");
   let tab: string | undefined;
+  let orderId: string | undefined;
   if (queryStr) {
     const match = /(?:^|&)tab=([^&]+)/.exec(queryStr);
     if (match?.[1]) {
       tab = decodeURIComponent(match[1]);
     }
+    const orderMatch = /(?:^|&)orderId=([^&]+)/.exec(queryStr);
+    if (orderMatch?.[1]) {
+      orderId = decodeURIComponent(orderMatch[1]);
+    }
   }
-  return { screen: basePath || undefined, tab };
+  return { screen: basePath || undefined, tab, orderId };
 }
 
 function getUserStorageKey(userId: string | undefined): string {
@@ -138,7 +145,7 @@ function mapSupabaseNotification(
   row: SupabaseNotificationRow,
   readBroadcastIds: Set<string>
 ): RentalNotificationItem {
-  const { screen, tab } = parseScreenAndTab(row.screen);
+  const { screen, tab, orderId } = parseScreenAndTab(row.screen);
   const id = String(row.id);
   const isBroadcast = row.recipient_email?.trim().toLowerCase() === "all";
   return {
@@ -153,6 +160,7 @@ function mapSupabaseNotification(
     isRead: isBroadcast ? readBroadcastIds.has(id) : Boolean(row.is_read),
     screen,
     tab,
+    orderId,
     itemId: row.item_id ?? undefined,
     renterName: row.sender_name ?? undefined,
     durationDays:
@@ -232,6 +240,7 @@ export function NotificationProvider({
 
   const hasHydratedRef = useRef(false);
   const poppedIdsRef = useRef<Set<string>>(new Set());
+  const accountEpochRef = useRef(0);
 
   const triggerPopupIfNew = useCallback(
     (merged: RentalNotificationItem[]) => {
@@ -267,16 +276,20 @@ export function NotificationProvider({
   );
 
   const refreshNotifications = useCallback(async () => {
+    const requestEpoch = accountEpochRef.current;
+    if (!normalizedEmail) {
+      setNotifications([]);
+      return;
+    }
+
     const [localOwn, readBroadcastArr, localInbox, localBroadcastInbox] =
       await Promise.all([
         loadPersistentJson<RentalNotificationItem[]>(storageKey, []),
         loadPersistentJson<string[]>(readBroadcastKey, []),
-        normalizedEmail
-          ? loadPersistentJson<OwnerInboxNotificationRecord[]>(
-              getOwnerInboxStorageKey(normalizedEmail),
-              []
-            )
-          : Promise.resolve<OwnerInboxNotificationRecord[]>([]),
+        loadPersistentJson<OwnerInboxNotificationRecord[]>(
+          getOwnerInboxStorageKey(normalizedEmail),
+          []
+        ),
         !isAdmin
           ? loadPersistentJson<OwnerInboxNotificationRecord[]>(
               getOwnerInboxStorageKey("all"),
@@ -285,34 +298,36 @@ export function NotificationProvider({
           : Promise.resolve<OwnerInboxNotificationRecord[]>([]),
       ]);
 
+    if (requestEpoch !== accountEpochRef.current) return;
+
     const readBroadcastIds = new Set(
       Array.isArray(readBroadcastArr) ? readBroadcastArr : []
     );
 
     let cloudNotifications: RentalNotificationItem[] = [];
-    if (normalizedEmail) {
-      const targetRecipients = isAdmin
-        ? [normalizedEmail, "admin@sewakuy.id"]
-        : [normalizedEmail, "all"];
-      const uniqueRecipients = Array.from(new Set(targetRecipients));
+    const targetRecipients = isAdmin
+      ? [normalizedEmail, "admin@sewakuy.id"]
+      : [normalizedEmail, "all"];
+    const uniqueRecipients = Array.from(new Set(targetRecipients));
 
-      try {
-        const { data, error } = await supabase
-          .from("notifications")
-          .select("*")
-          .in("recipient_email", uniqueRecipients)
-          .order("created_at", { ascending: false })
-          .limit(35);
+    try {
+      const { data, error } = await supabase
+        .from("notifications")
+        .select("*")
+        .in("recipient_email", uniqueRecipients)
+        .order("created_at", { ascending: false })
+        .limit(35);
 
-        if (!error && Array.isArray(data)) {
-          cloudNotifications = (data as SupabaseNotificationRow[]).map((row) =>
-            mapSupabaseNotification(row, readBroadcastIds)
-          );
-        }
-      } catch (err) {
-        console.warn("Fetch tabel notifications dilewati:", err);
+      if (!error && Array.isArray(data)) {
+        cloudNotifications = (data as SupabaseNotificationRow[]).map((row) =>
+          mapSupabaseNotification(row, readBroadcastIds)
+        );
       }
+    } catch (err) {
+      console.warn("Fetch tabel notifications dilewati:", err);
     }
+
+    if (requestEpoch !== accountEpochRef.current) return;
 
     const mappedInbox = Array.isArray(localInbox)
       ? localInbox.map((rec) => mapOwnerInboxRecord(rec, readBroadcastIds))
@@ -341,12 +356,19 @@ export function NotificationProvider({
   ]);
 
   useEffect(() => {
+    accountEpochRef.current += 1;
     hasHydratedRef.current = false;
     poppedIdsRef.current = new Set();
     let active = true;
 
     void Promise.resolve()
-      .then(() => refreshNotifications())
+      .then(() => {
+        if (!normalizedEmail) {
+          setNotifications([]);
+          return;
+        }
+        return refreshNotifications();
+      })
       .catch(() => {
         if (active) setNotifications([]);
       });
@@ -356,6 +378,12 @@ export function NotificationProvider({
         active = false;
       };
     }
+
+    const appStateSub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active" && active) {
+        void refreshNotifications();
+      }
+    });
 
     const channel = supabase
       .channel(`notif-${normalizedEmail}`)
@@ -392,6 +420,7 @@ export function NotificationProvider({
     return () => {
       active = false;
       clearInterval(pollTimer);
+      appStateSub.remove();
       void supabase.removeChannel(channel);
     };
   }, [isAdmin, normalizedEmail, refreshNotifications]);

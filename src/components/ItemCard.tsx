@@ -54,7 +54,9 @@ export default function ItemCard({ item, calculatedDistanceKm }: Props) {
       )}
       <View style={styles.ratingPill}>
         <Ionicons name="star" size={12} color={colors.primary} />
-        <Text style={styles.ratingText}>{item.rating.toFixed(1)}</Text>
+        <Text style={styles.ratingText}>
+          {item.rating > 0 ? item.rating.toFixed(1) : "Baru"}
+        </Text>
       </View>
 
       {item.discountPercent && item.discountPercent > 0 ? (

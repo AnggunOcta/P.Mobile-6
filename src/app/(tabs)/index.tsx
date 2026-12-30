@@ -1,6 +1,17 @@
 import { Ionicons } from "@expo/vector-icons";
 import * as Location from "expo-location";
 import { useFocusEffect, useRouter } from "expo-router";
+import {
+  Baby,
+  Camera,
+  Gamepad2,
+  Laptop,
+  LayoutGrid,
+  PartyPopper,
+  Shirt,
+  Tent,
+  Wrench,
+} from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -14,6 +25,7 @@ import {
   ScrollView,
   Text,
   TextInput,
+  UIManager,
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -56,13 +68,6 @@ const renderSectionHeader = (title: string, link?: string) => (
 
 type CategoryFilter = BrowseCategoryId | "semua";
 
-type BrowseCategory = {
-  id: CategoryFilter;
-  label: string;
-  emoji: string;
-  backgroundColor: string;
-};
-
 type Recommendation =
   | "Rekomendasi"
   | "Harga terendah"
@@ -86,71 +91,140 @@ const sortOptions: {
   },
 ];
 
-const featuredCategories: BrowseCategory[] = [
+type FeaturedCategory = {
+  id: CategoryFilter;
+  label: string;
+  backgroundColor: string;
+  iconColor: string;
+  iconFill: string;
+  iconFillOpacity: number;
+  fallbackIcon: keyof typeof Ionicons.glyphMap;
+  renderLucide: (props: {
+    size: number;
+    strokeWidth: number;
+    color: string;
+    fill: string;
+    fillOpacity: number;
+  }) => React.ReactNode;
+};
+
+const CATEGORY_ICON_SIZE = 26;
+const CATEGORY_ICON_STROKE_WIDTH = 2.35;
+const HAS_NATIVE_SVG =
+  Platform.OS === "web" ||
+  Boolean(UIManager.getViewManagerConfig?.("RNSVGSvgView"));
+
+const featuredCategories: FeaturedCategory[] = [
   {
     id: "outdoor",
     label: "Outdoor",
-    emoji: "🏕️",
-    backgroundColor: "#e5f7e9",
+    backgroundColor: "#DCFCE7",
+    iconColor: "#15803D",
+    iconFill: "#86EFAC",
+    iconFillOpacity: 0.55,
+    fallbackIcon: "bonfire-outline",
+    renderLucide: (props) => <Tent {...props} />,
   },
   {
     id: "fashion",
     label: "Fashion",
-    emoji: "👗",
-    backgroundColor: "#f2eaff",
+    backgroundColor: "#F1F5F9",
+    iconColor: "#334155",
+    iconFill: "#94A3B8",
+    iconFillOpacity: 0.35,
+    fallbackIcon: "shirt-outline",
+    renderLucide: (props) => <Shirt {...props} />,
   },
   {
     id: "elektronik",
     label: "Elektronik",
-    emoji: "💻",
-    backgroundColor: "#e8edff",
+    backgroundColor: "#ECFDF5",
+    iconColor: "#0F766E",
+    iconFill: "#5EEAD4",
+    iconFillOpacity: 0.42,
+    fallbackIcon: "laptop-outline",
+    renderLucide: (props) => <Laptop {...props} />,
   },
 ];
 
-const modalCategories: BrowseCategory[] = [
-  {
-    id: "outdoor",
-    label: "Outdoor & Camping",
-    emoji: "🏕️",
-    backgroundColor: "#e5f7e9",
-  },
-  {
-    id: "fashion",
-    label: "Fashion & Kostum",
-    emoji: "👗",
-    backgroundColor: "#f2eaff",
-  },
-  {
-    id: "elektronik",
-    label: "Elektronik",
-    emoji: "💻",
-    backgroundColor: "#e8edff",
-  },
+const renderCategoryLucideIcon = (
+  category: FeaturedCategory,
+  size: number = CATEGORY_ICON_SIZE
+) =>
+  HAS_NATIVE_SVG ? (
+    category.renderLucide({
+      size,
+      strokeWidth: CATEGORY_ICON_STROKE_WIDTH,
+      color: category.iconColor,
+      fill: category.iconFill,
+      fillOpacity: category.iconFillOpacity,
+    })
+  ) : (
+    <Ionicons
+      name={category.fallbackIcon}
+      size={size}
+      color={category.iconColor}
+    />
+  );
+
+const modalCategories: FeaturedCategory[] = [
+  ...featuredCategories.map((cat) =>
+    cat.id === "outdoor"
+      ? { ...cat, label: "Outdoor & Camping" }
+      : cat.id === "fashion"
+        ? { ...cat, label: "Fashion & Kostum" }
+        : cat
+  ),
   {
     id: "kamera",
     label: "Kamera & Fotografi",
-    emoji: "📸",
-    backgroundColor: "#e8f2ff",
+    backgroundColor: "#E0F2FE",
+    iconColor: "#0369A1",
+    iconFill: "#7DD3FC",
+    iconFillOpacity: 0.45,
+    fallbackIcon: "camera-outline",
+    renderLucide: (props) => <Camera {...props} />,
   },
   {
     id: "hiburan",
     label: "Mainan & Hiburan",
-    emoji: "🎮",
-    backgroundColor: "#f3eaff",
+    backgroundColor: "#EDE9FE",
+    iconColor: "#6D28D9",
+    iconFill: "#C4B5FD",
+    iconFillOpacity: 0.45,
+    fallbackIcon: "game-controller-outline",
+    renderLucide: (props) => <Gamepad2 {...props} />,
   },
   {
     id: "acara",
     label: "Event & Pesta",
-    emoji: "🎉",
-    backgroundColor: "#fff2dd",
+    backgroundColor: "#FEF3C7",
+    iconColor: "#B45309",
+    iconFill: "#FCD34D",
+    iconFillOpacity: 0.45,
+    fallbackIcon: "sparkles-outline",
+    renderLucide: (props) => <PartyPopper {...props} />,
   },
   {
     id: "perkakas",
     label: "Alat & Perkakas",
-    emoji: "🛠️",
-    backgroundColor: "#ffefe2",
+    backgroundColor: "#FFEDD5",
+    iconColor: "#C2410C",
+    iconFill: "#FDBA74",
+    iconFillOpacity: 0.45,
+    fallbackIcon: "build-outline",
+    renderLucide: (props) => <Wrench {...props} />,
   },
-  { id: "bayi", label: "Bayi & Anak", emoji: "🧸", backgroundColor: "#ffeaf1" },
+  {
+    id: "bayi",
+    label: "Bayi & Anak",
+    backgroundColor: "#FCE7F3",
+    iconColor: "#BE185D",
+    iconFill: "#F9A8D4",
+    iconFillOpacity: 0.45,
+    fallbackIcon: "happy-outline",
+    renderLucide: (props) => <Baby {...props} />,
+  },
 ];
 
 function matchesCategory(item: RentalItem, category: CategoryFilter): boolean {
@@ -688,9 +762,7 @@ export default function Index() {
                 { backgroundColor: category.backgroundColor },
               ]}
             >
-              <Text style={styles.featuredCategoryEmoji} accessible={false}>
-                {category.emoji}
-              </Text>
+              {renderCategoryLucideIcon(category, CATEGORY_ICON_SIZE)}
             </View>
             <Text style={styles.featuredCategoryLabel} numberOfLines={1}>
               {category.label}
@@ -706,12 +778,24 @@ export default function Index() {
           <View
             style={[
               styles.featuredCategoryIcon,
-              { backgroundColor: "#fff3dc" },
+              { backgroundColor: "#D1FAE5" },
             ]}
           >
-            <Text style={styles.featuredCategoryEmoji} accessible={false}>
-              🛍️
-            </Text>
+            {HAS_NATIVE_SVG ? (
+              <LayoutGrid
+                size={CATEGORY_ICON_SIZE}
+                strokeWidth={CATEGORY_ICON_STROKE_WIDTH}
+                color="#065F46"
+                fill="#34D399"
+                fillOpacity={0.45}
+              />
+            ) : (
+              <Ionicons
+                name="grid-outline"
+                size={CATEGORY_ICON_SIZE}
+                color="#065F46"
+              />
+            )}
           </View>
           <Text style={styles.featuredCategoryLabel} numberOfLines={1}>
             Semua
@@ -804,22 +888,21 @@ export default function Index() {
             }}
           >
             <Text style={styles.bannerBtnText}>Sewa Sekarang</Text>
-            <Ionicons name="arrow-forward" size={16} color="#3b2300" />
+            <Ionicons name="arrow-forward" size={16} color="#ffffff" />
           </Pressable>
         </View>
         <View
           style={styles.bannerIllustration}
           accessible
-          accessibilityLabel="Ilustrasi sewa gadget, perlengkapan outdoor, dan acara"
+          accessibilityLabel="Ilustrasi sewa gadget, perlengkapan outdoor, dan acara Sewakuy"
         >
+          <Image
+            source={require("../../../assets/images/sewakuy-splash-illustration.png")}
+            style={styles.bannerImg}
+            resizeMode="contain"
+          />
           <View style={styles.bannerSubBadgeTop}>
-            <Ionicons name="bonfire-outline" size={16} color="#15803d" />
-          </View>
-          <View style={styles.bannerMainBadge}>
-            <Ionicons name="camera-outline" size={28} color={colors.indigo} />
-          </View>
-          <View style={styles.bannerSubBadgeBottom}>
-            <Ionicons name="sparkles-outline" size={16} color={colors.primary} />
+            <Ionicons name="shield-checkmark" size={13} color={colors.accent} />
           </View>
         </View>
       </View>
@@ -1183,9 +1266,7 @@ export default function Index() {
                       { backgroundColor: category.backgroundColor },
                     ]}
                   >
-                    <Text style={styles.categoryGridEmoji} accessible={false}>
-                      {category.emoji}
-                    </Text>
+                    {renderCategoryLucideIcon(category, 28)}
                   </View>
                   <Text style={styles.categoryGridLabel}>{category.label}</Text>
                 </Pressable>
@@ -1482,12 +1563,16 @@ export default function Index() {
         {/* Header */}
         <View style={styles.header}>
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Image
-              source={require("../../../assets/images/sewakuy-logo.png")}
-              style={styles.homeLogo}
-              resizeMode="contain"
-              accessibilityLabel="Logo Sewakuy"
-            />
+            <View style={styles.homeBrandRow} accessibilityLabel="Logo Sewakuy">
+              <Image
+                source={require("../../../assets/images/splash-icon.png")}
+                style={styles.homeLogo}
+                resizeMode="contain"
+              />
+              <Text style={styles.homeBrandText}>
+                Sewakuy<Text style={styles.homeBrandDot}>.</Text>
+              </Text>
+            </View>
             <Pressable
               style={styles.locationRow}
               onPress={handleLocationPress}

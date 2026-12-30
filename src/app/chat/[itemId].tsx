@@ -34,7 +34,7 @@ import {
   fetchCurrentUserLocation,
   openLocationInMaps,
 } from "../../lib/location";
-import { uploadMediaToCloud } from "../../lib/mediaUpload";
+import { uploadMediaToCloudStrict } from "../../lib/mediaUpload";
 import {
   notifyChatRecipient,
   setActiveChatItemId,
@@ -370,15 +370,22 @@ export default function ChatItemScreen() {
         });
         sentMeta = { hasPhoto: true };
       } else if (attachment.type === "video") {
-        const uploadedUri = await uploadMediaToCloud(attachment.uri, "videos", {
-          mimeType: attachment.mimeType,
-        });
+        const uploadRes = await uploadMediaToCloudStrict(
+          attachment.uri,
+          "videos",
+          { mimeType: attachment.mimeType }
+        );
+
+        if (!uploadRes.ok) {
+          showAlert("Unggahan Video Gagal", uploadRes.error);
+          return;
+        }
 
         await sendChatMessage({
           itemId: key,
           senderRole: mySenderRole,
           text,
-          videoUri: uploadedUri,
+          videoUri: uploadRes.uri,
           videoLabel: attachment.label,
         });
 
@@ -386,14 +393,18 @@ export default function ChatItemScreen() {
           orderKey &&
           (attachment.phase === "before" || attachment.phase === "after")
         ) {
-          attachConditionVideo(orderKey, attachment.phase, uploadedUri);
-        }
-
-        if (!uploadedUri.startsWith("http")) {
-          showAlert(
-            "Video Tersimpan Lokal",
-            "Video gagal diunggah ke cloud (pastikan ukuran video kecil & koneksi stabil)."
+          const attachRes = attachConditionVideo(
+            orderKey,
+            attachment.phase,
+            uploadRes.uri
           );
+          if (!attachRes.ok) {
+            showAlert(
+              "Catatan Video Bukti",
+              attachRes.error ??
+                "Video terkirim di chat, namun bukti kondisi pesanan sudah terkunci."
+            );
+          }
         }
         sentMeta = { hasVideo: true };
       }

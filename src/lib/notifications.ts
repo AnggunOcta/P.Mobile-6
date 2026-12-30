@@ -30,6 +30,7 @@ export type RentalReminderNotificationParams = {
   orderId: string;
   itemName: string;
   durationDays: number;
+  dueAtIso?: string | null;
   delaySeconds?: number;
 };
 
@@ -195,22 +196,50 @@ export async function scheduleRentalReturnReminder(
   }
 
   try {
-    const seconds = Math.max(1, Math.round(params.delaySeconds ?? 10));
+    let triggerSeconds = 0;
+
+    if (params.dueAtIso) {
+      const dueMs = Date.parse(params.dueAtIso);
+      const nowMs = Date.now();
+      if (!Number.isFinite(dueMs) || dueMs <= nowMs) {
+        return null;
+      }
+      const oneHourBeforeMs = dueMs - 60 * 60 * 1000;
+      const targetMs =
+        oneHourBeforeMs > nowMs + 60 * 1000 ? oneHourBeforeMs : dueMs;
+      triggerSeconds = Math.max(60, Math.round((targetMs - nowMs) / 1000));
+    } else if (
+      typeof params.delaySeconds === "number" &&
+      Number.isFinite(params.delaySeconds)
+    ) {
+      triggerSeconds = Math.max(60, Math.round(params.delaySeconds));
+    } else {
+      return null;
+    }
+
+    const dueFormatted = params.dueAtIso
+      ? new Date(params.dueAtIso).toLocaleString("id-ID", {
+          day: "2-digit",
+          month: "short",
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      : `${params.durationDays} hari`;
 
     return await Notifications.scheduleNotificationAsync({
       content: {
-        title: "Pengingat Pengembalian Sewa ⏰",
-        body: `Jangan lupa cek jadwal pengembalian ${params.itemName} (durasi sewa ${params.durationDays} hari).`,
+        title: "Pengingat Jatuh Tempo Sewa ⏰",
+        body: `Batas pengembalian ${params.itemName}: ${dueFormatted} WIB. Segera siapkan video kondisi akhir.`,
         sound: "default",
         data: {
-          screen: "/(tabs)/sewa-saya",
+          screen: "/receipt/[orderId]",
           orderId: params.orderId,
           itemName: params.itemName,
         },
       },
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
-        seconds,
+        seconds: triggerSeconds,
         repeats: false,
         ...(Platform.OS === "android"
           ? { channelId: ANDROID_RENTAL_CHANNEL_ID }
@@ -314,7 +343,6 @@ export async function registerForPushNotificationsAsync(): Promise<PushTokenRegi
     );
 
     const token = pushTokenData.data;
-    console.log("Sewakuy Device Push Token:", token);
 
     return {
       token,
@@ -403,6 +431,7 @@ function normalizeRouteParams(
 export function routeFromNotificationResponse(
   response: Notifications.NotificationResponse | null | undefined,
   router: NotificationRouter,
+  options?: { isAdmin?: boolean },
 ): Href {
   const rawData = response?.notification?.request?.content?.data;
   const data = isPlainRecord(rawData) ? rawData : {};
@@ -417,6 +446,15 @@ export function routeFromNotificationResponse(
     ? rawScreen
     : `/${rawScreen}`;
   const routeParams = normalizeRouteParams(data);
+
+  // Lindungi rute Admin dari pengguna biasa yang mengetuk notifikasi langsung
+  const isAdminTarget =
+    normalizedScreen === "/admin-panel" ||
+    normalizedScreen === "/(tabs)/admin";
+  if (isAdminTarget && !options?.isAdmin) {
+    router.push(DEFAULT_NOTIFICATION_ROUTE);
+    return DEFAULT_NOTIFICATION_ROUTE;
+  }
 
   if (normalizedScreen === "/item/[id]" && !routeParams.id) {
     router.push(DEFAULT_NOTIFICATION_ROUTE);
@@ -1209,4 +1247,32 @@ export async function sendPlatformNotification(
       console.warn("Gagal kirim remote push platform:", err);
     }
   }
+}
+
+export async function notifyRenterOfOrderDecision(params: {
+  renterEmail: string;
+  senderEmail?: string;
+  senderName?: string;
+  orderId: string;
+  itemId: string;
+  itemName: string;
+  title: string;
+  body: string;
+  status: string;
+  screen?: string;
+}): Promise<void> {
+  await sendPlatformNotification({
+    recipientEmail: params.renterEmail,
+    senderEmail: params.senderEmail,
+    senderName: params.senderName ?? "Sewakuy",
+    title: params.title,
+    body: params.body,
+    status: params.status,
+    type: "ktp_update",
+    screen: params.screen ?? "/receipt/[orderId]",
+    orderId: params.orderId,
+    itemId: params.itemId,
+    itemName: params.itemName,
+    categoryName: "Pesanan",
+  });
 }

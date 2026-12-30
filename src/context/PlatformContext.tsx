@@ -14,9 +14,21 @@ import {
   sendPlatformNotification,
   syncAdminWarningNotification,
 } from "../lib/notifications";
+import {
+  canSubmitOrderReview,
+  HOLDING_ORDER_STATUSES,
+  isCloudMediaUrl,
+  isDemoEntityId,
+} from "../lib/rentalDomain";
 import { loadPersistentJson, savePersistentJson } from "../lib/storage";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "./AuthContext";
+import type { RentalOrder } from "./RentalContext";
+
+export type PlatformActionResult = {
+  ok: boolean;
+  error?: string;
+};
 
 export type ModerationStatus = "approved" | "pending" | "rejected";
 export type ListingAvailability = "Aktif" | "Sedang Disewa";
@@ -39,18 +51,22 @@ export type OwnerListing = {
   discountPercent?: number;
   moderationNote?: string;
   createdAt: string;
+  isDemo?: boolean;
 };
 
 export type KtpVerification = {
   id: string;
   orderId?: string;
+  userId?: string;
   userName: string;
   userEmail: string;
   itemName: string;
   selfieKtpUri: string;
+  attemptNumber?: number;
   status: "pending" | "verified" | "rejected";
   adminNote?: string;
   submittedAt: string;
+  isDemo?: boolean;
 };
 
 export type SharedLocation = {
@@ -93,6 +109,7 @@ export type OrderExtra = {
   afterVideoUri?: string;
   afterVideoAt?: string;
   rentalStatus: "Sedang Disewa" | "Selesai Dikembalikan";
+  isDemo?: boolean;
 };
 
 export type UserReport = {
@@ -133,7 +150,12 @@ type PersistedPlatformState = {
   ownerReviews: OwnerReview[];
 };
 
-const STORAGE_KEY = "sewakuy_platform_state_v2";
+function getPlatformStorageKey(userId?: string | null): string {
+  const clean = userId?.trim();
+  return clean
+    ? `sewakuy_platform_state_v3_${clean}`
+    : "sewakuy_platform_state_v3_guest";
+}
 
 const INITIAL_LISTINGS: OwnerListing[] = [
   {
@@ -151,6 +173,7 @@ const INITIAL_LISTINGS: OwnerListing[] = [
     status: "approved",
     availability: "Aktif",
     createdAt: "2026-12-20T09:00:00.000Z",
+    isDemo: true,
   },
   {
     id: "own-2",
@@ -167,6 +190,7 @@ const INITIAL_LISTINGS: OwnerListing[] = [
     status: "approved",
     availability: "Aktif",
     createdAt: "2026-12-21T10:30:00.000Z",
+    isDemo: true,
   },
 ];
 
@@ -181,6 +205,7 @@ const INITIAL_VERIFICATIONS: KtpVerification[] = [
       "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=400&q=80",
     status: "pending",
     submittedAt: "2026-12-24T08:15:00.000Z",
+    isDemo: true,
   },
 ];
 
@@ -461,12 +486,9 @@ type SupabaseAppUserRow = {
 
 function mapSupabaseAppUser(row: SupabaseAppUserRow): UserProfile {
   const cleanEmail = (row.email || "").trim().toLowerCase();
+  // Role admin hanya berasal dari database app_users.role yang terverifikasi, bukan pola email.
   const resolvedRole: UserProfile["role"] =
-    row.role === "admin" ||
-    cleanEmail.startsWith("admin@") ||
-    cleanEmail.includes(".admin@")
-      ? "admin"
-      : "user";
+    row.role === "admin" ? "admin" : "user";
 
   return {
     id: String(row.auth_id || row.id || cleanEmail),
@@ -491,12 +513,18 @@ function mergeManagedUsersList(
 ): UserProfile[] {
   const byEmail = new Map<string, UserProfile>();
 
-  const upsertEntry = (acc: UserProfile, preferIncomingModeration: boolean) => {
+  const upsertEntry = (
+    acc: UserProfile,
+    preferIncomingModeration: boolean,
+    trustAdminRole: boolean
+  ) => {
     const key = acc.email.trim().toLowerCase();
     if (!key || key === "pengguna@sewakuy.id") return;
     const existing = byEmail.get(key);
+    const incomingRole: UserProfile["role"] =
+      trustAdminRole && acc.role === "admin" ? "admin" : "user";
     if (!existing) {
-      byEmail.set(key, { ...acc, email: key });
+      byEmail.set(key, { ...acc, email: key, role: incomingRole });
       return;
     }
 
@@ -514,7 +542,11 @@ function mergeManagedUsersList(
         acc.name && acc.name !== "Pengguna"
           ? acc.name
           : existing.name || key.split("@")[0],
-      role: acc.role === "admin" || existing.role === "admin" ? "admin" : "user",
+      role: trustAdminRole
+        ? incomingRole
+        : existing.role === "admin"
+          ? "admin"
+          : "user",
       is_blocked: preferIncomingModeration
         ? acc.is_blocked
         : existing.is_blocked,
@@ -528,10 +560,10 @@ function mergeManagedUsersList(
     });
   };
 
-  INITIAL_USERS.forEach((u) => upsertEntry(u, false));
-  derivedUsers.forEach((u) => upsertEntry(u, false));
-  localUsers.forEach((u) => upsertEntry(u, true));
-  cloudUsers.forEach((u) => upsertEntry(u, true));
+  INITIAL_USERS.forEach((u) => upsertEntry(u, false, u.id === "adm-1"));
+  derivedUsers.forEach((u) => upsertEntry(u, false, false));
+  localUsers.forEach((u) => upsertEntry(u, true, false));
+  cloudUsers.forEach((u) => upsertEntry(u, true, true));
 
   return [...byEmail.values()].sort((a, b) => {
     if (a.last_login_at && b.last_login_at) {
@@ -547,6 +579,7 @@ type SubmitKtpInput = {
   orderId?: string;
   itemName: string;
   selfieKtpUri: string;
+  attemptNumber?: number;
 };
 
 type SupabaseChatRow = {
@@ -664,6 +697,8 @@ type PlatformContextValue = {
   isRefreshingUsers: boolean;
   refreshListings: () => Promise<void>;
   refreshManagedUsers: () => Promise<void>;
+  refreshVerifications: () => Promise<void>;
+  refreshReports: () => Promise<void>;
   currentUserAccount?: ManagedUserAccount;
   isCurrentUserBlocked: boolean;
   verifications: KtpVerification[];
@@ -675,43 +710,65 @@ type PlatformContextValue = {
   ownerReviews: OwnerReview[];
   addOwnerReview: (input: {
     ownerEmail: string;
+    orderId: string;
     itemId?: string;
     itemName?: string;
     rating: number;
     comment: string;
-  }) => void;
+    order?: RentalOrder | null;
+  }) => Promise<PlatformActionResult>;
   applyItemDiscount: (item: RentalItem) => RentalItem;
-  setItemDiscount: (itemId: string, discountPercent: number) => void;
+  setItemDiscount: (
+    itemId: string,
+    discountPercent: number
+  ) => Promise<PlatformActionResult>;
   addOwnerListing: (input: AddOwnerListingInput) => Promise<AddListingResult>;
-  updateOwnerListing: (id: string, updates: UpdateOwnerListingInput) => boolean;
-  deleteOwnerListing: (id: string) => boolean;
-  moderateListing: (id: string, status: ModerationStatus, note?: string) => void;
+  updateOwnerListing: (
+    id: string,
+    updates: UpdateOwnerListingInput
+  ) => Promise<PlatformActionResult>;
+  deleteOwnerListing: (id: string) => Promise<PlatformActionResult>;
+  moderateListing: (
+    id: string,
+    status: ModerationStatus,
+    note?: string
+  ) => Promise<PlatformActionResult>;
   submitKtpVerification: (input: SubmitKtpInput) => string;
   reviewKtpVerification: (
     id: string,
     status: "verified" | "rejected",
     note?: string
-  ) => void;
+  ) => Promise<PlatformActionResult>;
   sendChatMessage: (input: SendChatInput) => Promise<void>;
   fetchChatMessages: (itemId: string) => Promise<void>;
   fetchAllChatThreads: () => Promise<void>;
   saveOrderExtra: (extra: OrderExtra) => void;
-  getOrderExtra: (orderId: string, itemName?: string) => OrderExtra | undefined;
+  getOrderExtra: (orderId: string) => OrderExtra | undefined;
   attachConditionVideo: (
     orderKey: string,
     phase: "before" | "after",
     videoUri: string
-  ) => void;
-  completeOrderReturn: (orderKey: string) => boolean;
+  ) => PlatformActionResult;
+  completeOrderReturn: (
+    orderKey: string,
+    actorRole?: "owner" | "admin" | "renter"
+  ) => boolean;
   submitReport: (input: SubmitReportInput) => void;
   updateReportStatus: (
     reportId: string,
     status: "reviewed" | "resolved",
     adminAction?: string
-  ) => void;
-  warnUserAccount: (accountId: string, reason: string) => void;
-  warnUserByEmail: (email: string, name: string, reason: string) => void;
-  toggleBlockUserAccount: (accountId: string) => void;
+  ) => Promise<PlatformActionResult>;
+  warnUserAccount: (
+    accountId: string,
+    reason: string
+  ) => Promise<PlatformActionResult>;
+  warnUserByEmail: (
+    email: string,
+    name: string,
+    reason: string
+  ) => Promise<PlatformActionResult>;
+  toggleBlockUserAccount: (accountId: string) => Promise<PlatformActionResult>;
 };
 
 const PlatformContext = createContext<PlatformContextValue | null>(null);
@@ -734,8 +791,17 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<PersistedPlatformState>(DEFAULT_STATE);
   const [isRefreshingListings, setIsRefreshingListings] = useState(false);
   const [isRefreshingUsers, setIsRefreshingUsers] = useState(false);
+  const platformEpochRef = useRef(0);
+  const currentStorageKey = getPlatformStorageKey(user?.id);
+  const currentStorageKeyRef = useRef(currentStorageKey);
+
+  useEffect(() => {
+    currentStorageKeyRef.current = currentStorageKey;
+  }, [currentStorageKey]);
 
   const refreshManagedUsers = useCallback(async () => {
+    const epoch = platformEpochRef.current;
+    const targetStorageKey = currentStorageKeyRef.current;
     setIsRefreshingUsers(true);
     try {
       const [{ data: usersData, error: usersErr }, { data: chatSenders }] =
@@ -750,6 +816,8 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
             .order("created_at", { ascending: false })
             .limit(100),
         ]);
+
+      if (epoch !== platformEpochRef.current) return;
 
       const cloudUsers: UserProfile[] =
         !usersErr && Array.isArray(usersData)
@@ -778,7 +846,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
                   cleanEmail.split("@")[0] ||
                   "Pengguna",
                 email: cleanEmail,
-                role: cleanEmail.startsWith("admin@") ? "admin" : "user",
+                role: "user",
                 is_blocked: false,
                 warning_count: 0,
                 last_login_at: row.created_at ?? undefined,
@@ -799,7 +867,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
               id: item.ownerId || `owner-${cleanEmail}`,
               name: item.ownerName || cleanEmail.split("@")[0] || "Pengguna",
               email: cleanEmail,
-              role: cleanEmail.startsWith("admin@") ? "admin" : "user",
+              role: "user",
               is_blocked: false,
               warning_count: 0,
               last_login_at: item.createdAt,
@@ -815,7 +883,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           ...prev,
           managedUsers: mergedUsers,
         };
-        void savePersistentJson(STORAGE_KEY, next);
+        void savePersistentJson(targetStorageKey, next);
         return next;
       });
     } catch (error) {
@@ -826,12 +894,16 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshListings = useCallback(async () => {
+    const epoch = platformEpochRef.current;
+    const targetStorageKey = currentStorageKeyRef.current;
     setIsRefreshingListings(true);
     try {
       const { data, error } = await supabase
         .from("owner_listings")
         .select("*")
         .order("created_at", { ascending: false });
+
+      if (epoch !== platformEpochRef.current) return;
 
       if (!error && Array.isArray(data)) {
         const cloudListings = (data as SupabaseListingRow[]).map(
@@ -845,14 +917,9 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
               mergedMap.set(seed.id, seed);
             }
           });
-          prev.myListings.forEach((item) => {
-            if (!mergedMap.has(item.id) && item.id.startsWith("own-")) {
-              mergedMap.set(item.id, item);
-            }
-          });
           const merged = [...mergedMap.values()];
           const next = { ...prev, myListings: merged };
-          void savePersistentJson(STORAGE_KEY, next);
+          void savePersistentJson(targetStorageKey, next);
           return next;
         });
       } else if (error) {
@@ -865,17 +932,139 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const refreshVerifications = useCallback(async () => {
+    const epoch = platformEpochRef.current;
+    const targetStorageKey = currentStorageKeyRef.current;
+    try {
+      const { data, error } = await supabase
+        .from("ktp_verifications")
+        .select("*")
+        .order("submitted_at", { ascending: false })
+        .limit(100);
+
+      if (epoch !== platformEpochRef.current) return;
+      if (error || !Array.isArray(data)) return;
+
+      const cloudVerifications: KtpVerification[] = data.map((row) => {
+        const r = row as Record<string, unknown>;
+        return {
+          id: String(r.id),
+          orderId: typeof r.order_id === "string" ? r.order_id : undefined,
+          userId: typeof r.user_id === "string" ? r.user_id : undefined,
+          userName: String(r.user_name ?? "Pengguna"),
+          userEmail: String(r.user_email ?? ""),
+          itemName: String(r.item_name ?? "Barang Sewa"),
+          selfieKtpUri: String(r.selfie_ktp_path ?? ""),
+          attemptNumber:
+            typeof r.attempt_number === "number" ? r.attempt_number : 1,
+          status:
+            r.status === "verified" || r.status === "rejected"
+              ? r.status
+              : "pending",
+          adminNote: typeof r.admin_note === "string" ? r.admin_note : undefined,
+          submittedAt: String(r.submitted_at ?? new Date().toISOString()),
+          isDemo: Boolean(r.is_demo),
+        };
+      });
+
+      setState((prev) => {
+        const byId = new Map<string, KtpVerification>();
+        cloudVerifications.forEach((v) => byId.set(v.id, v));
+        INITIAL_VERIFICATIONS.forEach((seed) => {
+          if (!byId.has(seed.id)) byId.set(seed.id, seed);
+        });
+        prev.verifications.forEach((local) => {
+          if (!byId.has(local.id) && local.id.startsWith("ver-")) {
+            byId.set(local.id, local);
+          }
+        });
+        const nextList = [...byId.values()].sort((a, b) =>
+          b.submittedAt.localeCompare(a.submittedAt)
+        );
+        const next = { ...prev, verifications: nextList };
+        void savePersistentJson(targetStorageKey, next);
+        return next;
+      });
+    } catch (err) {
+      console.warn("Gagal sinkronisasi ktp_verifications:", err);
+    }
+  }, []);
+
+  const refreshReports = useCallback(async () => {
+    const epoch = platformEpochRef.current;
+    const targetStorageKey = currentStorageKeyRef.current;
+    try {
+      const { data, error } = await supabase
+        .from("user_reports")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(100);
+
+      if (epoch !== platformEpochRef.current) return;
+      if (error || !Array.isArray(data)) return;
+
+      const cloudReports: UserReport[] = data.map((row) => {
+        const r = row as Record<string, unknown>;
+        return {
+          id: String(r.id),
+          targetType: r.target_type === "order" ? "order" : "item",
+          targetId: String(r.target_id ?? ""),
+          targetName: String(r.target_name ?? "Barang"),
+          reason: String(r.reason ?? ""),
+          description: String(r.description ?? ""),
+          reporterEmail: String(r.reporter_email ?? ""),
+          status:
+            r.status === "reviewed" || r.status === "resolved"
+              ? r.status
+              : "open",
+          adminAction:
+            typeof r.admin_action === "string" ? r.admin_action : undefined,
+          createdAt: String(r.created_at ?? new Date().toISOString()),
+        };
+      });
+
+      setState((prev) => {
+        const byId = new Map<string, UserReport>();
+        cloudReports.forEach((rep) => byId.set(rep.id, rep));
+        INITIAL_REPORTS.forEach((seed) => {
+          if (!byId.has(seed.id)) byId.set(seed.id, seed);
+        });
+        prev.reports.forEach((local) => {
+          if (!byId.has(local.id)) byId.set(local.id, local);
+        });
+        const nextList = [...byId.values()].sort((a, b) =>
+          b.createdAt.localeCompare(a.createdAt)
+        );
+        const next = { ...prev, reports: nextList };
+        void savePersistentJson(targetStorageKey, next);
+        return next;
+      });
+    } catch (err) {
+      console.warn("Gagal sinkronisasi user_reports:", err);
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
-    loadPersistentJson<PersistedPlatformState | null>(STORAGE_KEY, null)
+    platformEpochRef.current += 1;
+    const epoch = platformEpochRef.current;
+    const storageKey = getPlatformStorageKey(user?.id);
+
+    void Promise.resolve().then(() => {
+      if (!active || epoch !== platformEpochRef.current) return;
+      setState(DEFAULT_STATE);
+    });
+
+    loadPersistentJson<PersistedPlatformState | null>(storageKey, null)
       .then((stored) => {
-        if (!active || !stored) return;
+        if (!active || epoch !== platformEpochRef.current || !stored) return;
         setState({
           myListings:
             Array.isArray(stored.myListings) && stored.myListings.length > 0
               ? stored.myListings.map((item) => ({
                   ...item,
                   availability: item.availability ?? "Aktif",
+                  isDemo: item.isDemo ?? isDemoEntityId(item.id),
                 }))
               : INITIAL_LISTINGS,
           verifications: Array.isArray(stored.verifications)
@@ -906,29 +1095,30 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         });
       })
       .finally(() => {
-        if (active) {
+        if (active && epoch === platformEpochRef.current) {
           void refreshListings();
           void refreshManagedUsers();
+          void refreshVerifications();
+          void refreshReports();
         }
       });
     return () => {
       active = false;
     };
-  }, [refreshListings, refreshManagedUsers]);
-
-  // Refresh otomatis dari Supabase setiap kali akun yang login berganti
-  useEffect(() => {
-    void Promise.resolve().then(() => {
-      void refreshListings();
-      void refreshManagedUsers();
-    });
-  }, [user?.id, refreshListings, refreshManagedUsers]);
+  }, [
+    user?.id,
+    refreshListings,
+    refreshManagedUsers,
+    refreshVerifications,
+    refreshReports,
+  ]);
 
   const updateState = useCallback(
     (updater: (prev: PersistedPlatformState) => PersistedPlatformState) => {
+      const targetStorageKey = currentStorageKeyRef.current;
       setState((prev) => {
         const next = updater(prev);
-        void savePersistentJson(STORAGE_KEY, next);
+        void savePersistentJson(targetStorageKey, next);
         return next;
       });
     },
@@ -941,16 +1131,16 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const currentUserEmail = user?.email || "pengguna@sewakuy.id";
   const normalizedCurrentEmail = user?.email?.trim().toLowerCase() ?? "";
 
-  // Catat & sinkronkan setiap akun yang login ke penyimpanan lokal + Supabase app_users
+  // Catat & sinkronkan identitas dasar akun ke app_users (tanpa menimpa kolom role/blokir dari klien)
   useEffect(() => {
     if (!currentUserId || !normalizedCurrentEmail) return;
     let active = true;
+    const epoch = platformEpochRef.current;
     const nowIso = new Date().toISOString();
 
     void Promise.resolve().then(async () => {
-      if (!active) return;
+      if (!active || epoch !== platformEpochRef.current) return;
 
-      // 1. Langsung simpan ke state lokal agar tidak hilang saat ganti akun di HP yang sama
       setState((prev) => {
         const existing = prev.managedUsers.find(
           (u) => u.email.trim().toLowerCase() === normalizedCurrentEmail
@@ -959,7 +1149,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           id: currentUserId,
           name: currentUserName,
           email: normalizedCurrentEmail,
-          role,
+          role: existing?.role === "admin" ? "admin" : role,
           is_blocked: existing?.is_blocked ?? false,
           warning_count: existing?.warning_count ?? 0,
           last_warning_reason: existing?.last_warning_reason,
@@ -973,7 +1163,6 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
                 ...u,
                 id: currentUserId,
                 name: currentUserName,
-                role,
                 last_login_at: nowIso,
               }
             : u
@@ -982,11 +1171,10 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           ...prev,
           managedUsers: merged,
         };
-        void savePersistentJson(STORAGE_KEY, next);
+        void savePersistentJson(currentStorageKeyRef.current, next);
         return next;
       });
 
-      // 2. Sinkronkan ke Supabase tabel public.app_users agar muncul di Admin semua HP
       try {
         const { data: existingRow, error: selectErr } = await supabase
           .from("app_users")
@@ -1000,14 +1188,13 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
             .update({
               auth_id: currentUserId,
               name: currentUserName,
-              role,
               last_login_at: nowIso,
             })
             .eq("email", normalizedCurrentEmail)
             .select()
             .single();
 
-          if (active && updatedRow) {
+          if (active && epoch === platformEpochRef.current && updatedRow) {
             const cloudProfile = mapSupabaseAppUser(
               updatedRow as SupabaseAppUserRow
             );
@@ -1018,7 +1205,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
                 []
               );
               const next = { ...prev, managedUsers: merged };
-              void savePersistentJson(STORAGE_KEY, next);
+              void savePersistentJson(currentStorageKeyRef.current, next);
               return next;
             });
           }
@@ -1028,16 +1215,16 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
               auth_id: currentUserId,
               email: normalizedCurrentEmail,
               name: currentUserName,
-              role,
+              role: "user",
               is_blocked: false,
               warning_count: 0,
               last_login_at: nowIso,
             },
-            { onConflict: "email" }
+            { onConflict: "email", ignoreDuplicates: true }
           );
         }
 
-        if (active) {
+        if (active && epoch === platformEpochRef.current) {
           void refreshManagedUsers();
         }
       } catch (err) {
@@ -1069,7 +1256,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           id: item.ownerId || `owner-${cleanEmail}`,
           name: item.ownerName || cleanEmail.split("@")[0] || "Pengguna",
           email: cleanEmail,
-          role: cleanEmail.startsWith("admin@") ? "admin" : "user",
+          role: "user",
           is_blocked: false,
           warning_count: 0,
           last_login_at: item.createdAt,
@@ -1157,45 +1344,53 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
 
   const addOwnerListing = useCallback(
     async (input: AddOwnerListingInput): Promise<AddListingResult> => {
-      const tempId = `own-${Date.now()}`;
+      if (!currentUserId || !normalizedCurrentEmail) {
+        return {
+          ok: false,
+          syncedToCloud: false,
+          error: "Anda harus login terlebih dahulu untuk menambahkan barang.",
+        };
+      }
+      if (isCurrentUserBlocked) {
+        return {
+          ok: false,
+          syncedToCloud: false,
+          error: "Akun Anda sedang diblokir sementara dan tidak dapat menambah barang.",
+        };
+      }
+
       const cloudPhotoUrl = await uploadMediaToCloud(
         input.photoUri,
         "listings",
         { base64: input.photoBase64 }
       );
-
-      const listing: OwnerListing = {
-        id: tempId,
-        ownerEmail: currentUserEmail,
-        ownerName: currentUserName,
-        name: input.name.trim(),
-        categoryId: input.categoryId,
-        pricePerDay: input.pricePerDay,
-        pickupLocation: input.pickupLocation.trim(),
-        latitude: input.latitude,
-        longitude: input.longitude,
-        photoUri: cloudPhotoUrl,
-        status: "approved",
-        availability: input.availability ?? "Aktif",
-        createdAt: new Date().toISOString(),
-      };
+      if (!isCloudMediaUrl(cloudPhotoUrl)) {
+        return {
+          ok: false,
+          syncedToCloud: false,
+          error:
+            "Foto barang gagal diunggah ke server. Periksa koneksi internet Anda sebelum mempublikasikan barang.",
+        };
+      }
 
       try {
+        // Flow A & Temuan 09: Barang baru wajib status pending sampai dimoderasi Admin.
         const { data, error } = await supabase
           .from("owner_listings")
           .insert([
             {
+              owner_id: currentUserId,
               owner_email: currentUserEmail,
               owner_name: currentUserName,
-              name: listing.name,
-              category_id: listing.categoryId,
-              price_per_day: listing.pricePerDay,
-              pickup_location: listing.pickupLocation,
-              latitude: listing.latitude ?? null,
-              longitude: listing.longitude ?? null,
+              name: input.name.trim(),
+              category_id: input.categoryId,
+              price_per_day: input.pricePerDay,
+              pickup_location: input.pickupLocation.trim(),
+              latitude: input.latitude ?? null,
+              longitude: input.longitude ?? null,
               photo_url: cloudPhotoUrl,
-              status: listing.status,
-              availability: listing.availability,
+              status: "pending",
+              availability: input.availability ?? "Aktif",
             },
           ])
           .select()
@@ -1211,8 +1406,8 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
             recipientEmail: "admin@sewakuy.id",
             senderEmail: currentUserEmail,
             senderName: currentUserName,
-            title: "Barang Baru Diunggah Pemilik",
-            body: `${currentUserName} mengunggah "${saved.name}". Ketuk untuk moderasi atau atur promo diskon.`,
+            title: "Barang Baru Menunggu Moderasi",
+            body: `${currentUserName} mengunggah "${saved.name}". Ketuk untuk meninjau & menyetujui.`,
             status: "Moderasi Baru",
             type: "admin_alert",
             screen: "/(tabs)/admin",
@@ -1224,22 +1419,14 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           return { ok: true, syncedToCloud: true };
         }
 
-        updateState((prev) => ({
-          ...prev,
-          myListings: [listing, ...prev.myListings],
-        }));
         return {
-          ok: true,
+          ok: false,
           syncedToCloud: false,
-          error: error?.message ?? "Gagal menyimpan ke tabel owner_listings.",
+          error: error?.message ?? "Gagal menyimpan barang ke server.",
         };
       } catch (err: unknown) {
-        updateState((prev) => ({
-          ...prev,
-          myListings: [listing, ...prev.myListings],
-        }));
         return {
-          ok: true,
+          ok: false,
           syncedToCloud: false,
           error:
             err instanceof Error
@@ -1248,117 +1435,247 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         };
       }
     },
-    [currentUserEmail, currentUserName, updateState]
+    [
+      currentUserId,
+      normalizedCurrentEmail,
+      isCurrentUserBlocked,
+      currentUserEmail,
+      currentUserName,
+      updateState,
+    ]
   );
 
   const updateOwnerListing = useCallback(
-    (id: string, updates: UpdateOwnerListingInput): boolean => {
+    async (
+      id: string,
+      updates: UpdateOwnerListingInput
+    ): Promise<PlatformActionResult> => {
       if (!normalizedCurrentEmail || isCurrentUserBlocked) {
-        return false;
+        return {
+          ok: false,
+          error: "Akun Anda sedang diblokir atau belum login.",
+        };
       }
 
       const target = state.myListings.find((item) => item.id === id);
       if (
         !target ||
-        target.ownerEmail.trim().toLowerCase() !== normalizedCurrentEmail
+        (target.ownerEmail.trim().toLowerCase() !== normalizedCurrentEmail &&
+          target.ownerId !== currentUserId)
       ) {
-        return false;
+        return { ok: false, error: "Anda tidak memiliki izin mengubah barang ini." };
       }
 
-      updateState((prev) => ({
-        ...prev,
-        myListings: prev.myListings.map((item) =>
-          item.id === id &&
-          item.ownerEmail.trim().toLowerCase() === normalizedCurrentEmail
-            ? {
-                ...item,
-                name: updates.name !== undefined ? updates.name.trim() : item.name,
-                categoryId: updates.categoryId ?? item.categoryId,
-                pricePerDay: updates.pricePerDay ?? item.pricePerDay,
-                pickupLocation:
-                  updates.pickupLocation !== undefined
-                    ? updates.pickupLocation.trim()
-                    : item.pickupLocation,
-                latitude: updates.latitude ?? item.latitude,
-                longitude: updates.longitude ?? item.longitude,
-                photoUri: updates.photoUri ?? item.photoUri,
-                availability: updates.availability ?? item.availability,
-              }
-            : item
-        ),
-      }));
+      // Cek order aktif/tertahan sebelum mengubah detail kritis atau memaksa Aktif
+      try {
+        const { data: activeRows, error: activeErr } = await supabase
+          .from("rentals")
+          .select("id, order_status")
+          .eq("item_id", id)
+          .in("order_status", [...HOLDING_ORDER_STATUSES])
+          .limit(1);
 
-      void (async () => {
-        try {
-          const payload: Record<string, unknown> = {};
-          if (updates.name !== undefined) payload.name = updates.name.trim();
-          if (updates.categoryId !== undefined)
-            payload.category_id = updates.categoryId;
-          if (updates.pricePerDay !== undefined)
-            payload.price_per_day = updates.pricePerDay;
-          if (updates.pickupLocation !== undefined)
-            payload.pickup_location = updates.pickupLocation.trim();
-          if (updates.latitude !== undefined) payload.latitude = updates.latitude;
-          if (updates.longitude !== undefined)
-            payload.longitude = updates.longitude;
-          if (updates.availability !== undefined)
-            payload.availability = updates.availability;
-          if (updates.photoUri !== undefined) {
-            payload.photo_url = await uploadMediaToCloud(
-              updates.photoUri,
-              "listings",
-              { base64: updates.photoBase64 }
-            );
-          }
-          if (Object.keys(payload).length > 0) {
-            await supabase
-              .from("owner_listings")
-              .update(payload)
-              .eq("id", id)
-              .eq("owner_email", target.ownerEmail);
-          }
-        } catch (err) {
-          console.warn("Update owner_listings ke Supabase gagal:", err);
+        if (!activeErr && Array.isArray(activeRows) && activeRows.length > 0) {
+          return {
+            ok: false,
+            error:
+              "Barang sedang terikat pesanan aktif/menunggu pembayaran dan belum dapat diubah atau diaktifkan kembali.",
+          };
         }
-      })();
+      } catch (err) {
+        console.warn("Cek pesanan aktif sebelum edit barang:", err);
+      }
 
-      return true;
+      const payload: Record<string, unknown> = {};
+      let requiresRemoderation = false;
+      if (updates.name !== undefined && updates.name.trim() !== target.name) {
+        payload.name = updates.name.trim();
+        requiresRemoderation = true;
+      }
+      if (updates.categoryId !== undefined && updates.categoryId !== target.categoryId) {
+        payload.category_id = updates.categoryId;
+        requiresRemoderation = true;
+      }
+      if (updates.pricePerDay !== undefined && updates.pricePerDay !== target.pricePerDay) {
+        payload.price_per_day = updates.pricePerDay;
+        requiresRemoderation = true;
+      }
+      if (
+        updates.pickupLocation !== undefined &&
+        updates.pickupLocation.trim() !== target.pickupLocation
+      ) {
+        payload.pickup_location = updates.pickupLocation.trim();
+        requiresRemoderation = true;
+      }
+      if (updates.latitude !== undefined) payload.latitude = updates.latitude;
+      if (updates.longitude !== undefined) payload.longitude = updates.longitude;
+      if (updates.availability !== undefined) {
+        payload.availability = updates.availability;
+      }
+
+      let nextPhotoUri = target.photoUri;
+      if (updates.photoUri !== undefined && updates.photoUri !== target.photoUri) {
+        const uploadedPhoto = await uploadMediaToCloud(
+          updates.photoUri,
+          "listings",
+          { base64: updates.photoBase64 }
+        );
+        if (!isCloudMediaUrl(uploadedPhoto)) {
+          return {
+            ok: false,
+            error: "Foto baru gagal diunggah ke server. Pembaruan dibatalkan.",
+          };
+        }
+        nextPhotoUri = uploadedPhoto;
+        payload.photo_url = uploadedPhoto;
+        requiresRemoderation = true;
+      }
+
+      if (requiresRemoderation) {
+        payload.status = "pending";
+        payload.moderation_note =
+          "Menunggu moderasi ulang Admin setelah pembaruan pemilik.";
+      }
+
+      if (Object.keys(payload).length === 0) {
+        return { ok: true };
+      }
+
+      try {
+        const { data: updatedRow, error } = await supabase
+          .from("owner_listings")
+          .update(payload)
+          .eq("id", id)
+          .eq("owner_email", target.ownerEmail)
+          .select()
+          .maybeSingle();
+
+        if (error) {
+          return {
+            ok: false,
+            error: `Pembaruan gagal di server: ${error.message}`,
+          };
+        }
+
+        const nextStatus: ModerationStatus = requiresRemoderation
+          ? "pending"
+          : updatedRow
+            ? mapSupabaseListing(updatedRow as SupabaseListingRow).status
+            : target.status;
+
+        updateState((prev) => ({
+          ...prev,
+          myListings: prev.myListings.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  name: updates.name !== undefined ? updates.name.trim() : item.name,
+                  categoryId: updates.categoryId ?? item.categoryId,
+                  pricePerDay: updates.pricePerDay ?? item.pricePerDay,
+                  pickupLocation:
+                    updates.pickupLocation !== undefined
+                      ? updates.pickupLocation.trim()
+                      : item.pickupLocation,
+                  latitude: updates.latitude ?? item.latitude,
+                  longitude: updates.longitude ?? item.longitude,
+                  photoUri: nextPhotoUri,
+                  availability: updates.availability ?? item.availability,
+                  status: nextStatus,
+                  moderationNote: requiresRemoderation
+                    ? "Menunggu moderasi ulang Admin setelah pembaruan pemilik."
+                    : item.moderationNote,
+                }
+              : item
+          ),
+        }));
+
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : "Kesalahan jaringan saat memperbarui barang.",
+        };
+      }
     },
-    [isCurrentUserBlocked, normalizedCurrentEmail, state.myListings, updateState]
+    [
+      currentUserId,
+      isCurrentUserBlocked,
+      normalizedCurrentEmail,
+      state.myListings,
+      updateState,
+    ]
   );
 
   const deleteOwnerListing = useCallback(
-    (id: string): boolean => {
+    async (id: string): Promise<PlatformActionResult> => {
       const target = state.myListings.find((item) => item.id === id);
-      if (!target) return false;
+      if (!target) return { ok: false, error: "Barang tidak ditemukan." };
 
       const isOwner =
         Boolean(normalizedCurrentEmail) &&
-        target.ownerEmail.trim().toLowerCase() === normalizedCurrentEmail;
+        (target.ownerEmail.trim().toLowerCase() === normalizedCurrentEmail ||
+          target.ownerId === currentUserId);
       const isPlatformAdmin = role === "admin";
 
       if (!isPlatformAdmin && (!isOwner || isCurrentUserBlocked)) {
-        return false;
+        return {
+          ok: false,
+          error: "Anda tidak memiliki izin menghapus barang ini.",
+        };
       }
 
-      updateState((prev) => ({
-        ...prev,
-        myListings: prev.myListings.filter((item) => item.id !== id),
-      }));
+      try {
+        const { data: activeRows, error: activeErr } = await supabase
+          .from("rentals")
+          .select("id")
+          .eq("item_id", id)
+          .in("order_status", [...HOLDING_ORDER_STATUSES])
+          .limit(1);
 
-      const deleteQuery = supabase
-        .from("owner_listings")
-        .delete()
-        .eq("id", id);
+        if (!activeErr && Array.isArray(activeRows) && activeRows.length > 0) {
+          return {
+            ok: false,
+            error:
+              "Barang tidak dapat dihapus karena masih ada pesanan sewa yang aktif atau berjalan.",
+          };
+        }
 
-      void (isPlatformAdmin
-        ? deleteQuery
-        : deleteQuery.eq("owner_email", target.ownerEmail)
-      ).then(() => undefined, () => undefined);
+        const deleteQuery = supabase
+          .from("owner_listings")
+          .delete()
+          .eq("id", id);
 
-      return true;
+        const { error } = await (isPlatformAdmin
+          ? deleteQuery
+          : deleteQuery.eq("owner_email", target.ownerEmail));
+
+        if (error) {
+          return {
+            ok: false,
+            error: `Gagal menghapus barang dari server: ${error.message}`,
+          };
+        }
+
+        updateState((prev) => ({
+          ...prev,
+          myListings: prev.myListings.filter((item) => item.id !== id),
+        }));
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : "Kesalahan jaringan saat menghapus barang.",
+        };
+      }
     },
     [
+      currentUserId,
       isCurrentUserBlocked,
       normalizedCurrentEmail,
       role,
@@ -1368,63 +1685,123 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   );
 
   const moderateListing = useCallback(
-    (id: string, status: ModerationStatus, note?: string) => {
-      const target = state.myListings.find((item) => item.id === id);
-      updateState((prev) => ({
-        ...prev,
-        myListings: prev.myListings.map((item) =>
-          item.id === id ? { ...item, status, moderationNote: note } : item
-        ),
-      }));
-      void supabase
-        .from("owner_listings")
-        .update({ status, moderation_note: note ?? null })
-        .eq("id", id)
-        .then(() => undefined, () => undefined);
+    async (
+      id: string,
+      status: ModerationStatus,
+      note?: string
+    ): Promise<PlatformActionResult> => {
+      if (role !== "admin") {
+        return {
+          ok: false,
+          error: "Hanya Admin terverifikasi yang dapat memoderasi barang.",
+        };
+      }
 
-      if (target?.ownerEmail) {
-        void sendPlatformNotification({
-          recipientEmail: target.ownerEmail,
-          senderEmail: currentUserEmail,
-          senderName: "Admin Sewakuy",
-          title:
-            status === "approved"
-              ? "Barang Anda Disetujui & Tayang ✅"
-              : "Catatan Moderasi dari Admin",
-          body:
-            note ??
-            (status === "approved"
-              ? `Barang "${target.name}" sudah tayang di katalog Sewakuy.`
-              : `Mohon periksa catatan moderasi untuk "${target.name}".`),
-          status: status === "approved" ? "Disetujui" : "Perlu Revisi",
-          type: "moderation_update",
-          screen: "/item/[id]",
-          itemId: target.id,
-          itemName: target.name,
-          categoryName: "Moderasi",
-        });
+      const target = state.myListings.find((item) => item.id === id);
+      try {
+        const { error } = await supabase
+          .from("owner_listings")
+          .update({ status, moderation_note: note ?? null })
+          .eq("id", id);
+
+        if (error) {
+          return {
+            ok: false,
+            error: `Gagal menyimpan moderasi di server: ${error.message}`,
+          };
+        }
+
+        updateState((prev) => ({
+          ...prev,
+          myListings: prev.myListings.map((item) =>
+            item.id === id ? { ...item, status, moderationNote: note } : item
+          ),
+        }));
+
+        if (target?.ownerEmail) {
+          void sendPlatformNotification({
+            recipientEmail: target.ownerEmail,
+            senderEmail: currentUserEmail,
+            senderName: "Admin Sewakuy",
+            title:
+              status === "approved"
+                ? "Barang Anda Disetujui & Tayang ✅"
+                : "Catatan Moderasi dari Admin",
+            body:
+              note ??
+              (status === "approved"
+                ? `Barang "${target.name}" sudah tayang di katalog Sewakuy.`
+                : `Mohon periksa catatan moderasi untuk "${target.name}".`),
+            status: status === "approved" ? "Disetujui" : "Perlu Revisi",
+            type: "moderation_update",
+            screen: "/item/[id]",
+            itemId: target.id,
+            itemName: target.name,
+            categoryName: "Moderasi",
+          });
+        }
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : "Kesalahan jaringan saat memoderasi barang.",
+        };
       }
     },
-    [currentUserEmail, state.myListings, updateState]
+    [currentUserEmail, role, state.myListings, updateState]
   );
 
   const submitKtpVerification = useCallback(
     (input: SubmitKtpInput): string => {
-      const id = `ver-${Date.now()}`;
+      const cleanUri = input.selfieKtpUri.trim();
+      if (cleanUri.startsWith("file://")) {
+        throw new Error(
+          "Berkas KTP lokal tidak valid. Unggah ke penyimpanan privat terlebih dahulu."
+        );
+      }
+
+      const id = `ver-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const nowIso = new Date().toISOString();
+      const attemptNumber = input.attemptNumber ?? 1;
       const record: KtpVerification = {
         id,
         orderId: input.orderId,
+        userId: currentUserId || undefined,
         userName: currentUserName,
         userEmail: currentUserEmail,
         itemName: input.itemName,
-        selfieKtpUri: input.selfieKtpUri,
+        selfieKtpUri: cleanUri,
+        attemptNumber,
         status: "pending",
-        submittedAt: new Date().toISOString(),
+        submittedAt: nowIso,
       };
       updateState((prev) => ({
         ...prev,
-        verifications: [record, ...prev.verifications].slice(0, 20),
+        verifications: [record, ...prev.verifications].slice(0, 40),
       }));
+
+      void supabase
+        .from("ktp_verifications")
+        .insert([
+          {
+            id,
+            order_id: input.orderId ?? null,
+            user_id: currentUserId || null,
+            user_name: currentUserName,
+            user_email: normalizedCurrentEmail || currentUserEmail,
+            item_name: input.itemName,
+            selfie_ktp_path: cleanUri,
+            attempt_number: attemptNumber,
+            status: "pending",
+            submitted_at: nowIso,
+            is_demo: false,
+          },
+        ])
+        .then(() => undefined, () => undefined);
+
       void sendPlatformNotification({
         recipientEmail: "admin@sewakuy.id",
         senderEmail: currentUserEmail,
@@ -1440,45 +1817,89 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       });
       return id;
     },
-    [currentUserEmail, currentUserName, updateState]
+    [
+      currentUserEmail,
+      currentUserId,
+      currentUserName,
+      normalizedCurrentEmail,
+      updateState,
+    ]
   );
 
   const reviewKtpVerification = useCallback(
-    (id: string, status: "verified" | "rejected", note?: string) => {
+    async (
+      id: string,
+      status: "verified" | "rejected",
+      note?: string
+    ): Promise<PlatformActionResult> => {
+      if (role !== "admin") {
+        return {
+          ok: false,
+          error: "Hanya Admin terverifikasi yang dapat meninjau KTP.",
+        };
+      }
       const target = state.verifications.find((v) => v.id === id);
-      updateState((prev) => ({
-        ...prev,
-        verifications: prev.verifications.map((v) =>
-          v.id === id ? { ...v, status, adminNote: note } : v
-        ),
-      }));
+      const cleanNote = note?.trim() || undefined;
+      try {
+        const { error } = await supabase
+          .from("ktp_verifications")
+          .update({
+            status,
+            admin_note: cleanNote ?? null,
+            reviewed_by: currentUserId || null,
+            reviewed_at: new Date().toISOString(),
+          })
+          .eq("id", id);
 
-      if (target?.userEmail) {
-        void sendPlatformNotification({
-          recipientEmail: target.userEmail,
-          senderEmail: currentUserEmail,
-          senderName: "Admin Sewakuy",
-          title:
-            status === "verified"
-              ? "Verifikasi KTP Disetujui ✅"
-              : "Verifikasi KTP Ditolak",
-          body:
-            note ??
-            (status === "verified"
-              ? `Identitas Anda untuk sewa "${target.itemName}" telah diverifikasi Admin.`
-              : `Pengajuan KTP Anda untuk "${target.itemName}" ditolak. Silakan cek detailnya.`),
-          status: status === "verified" ? "Terverifikasi" : "Ditolak",
-          type: "ktp_update",
-          screen: "/(tabs)/sewa-saya",
-          itemName: target.itemName,
-          categoryName: "Verifikasi KTP",
-        });
+        if (error) {
+          console.warn("Update ktp_verifications server info:", error.message);
+        }
+
+        updateState((prev) => ({
+          ...prev,
+          verifications: prev.verifications.map((v) =>
+            v.id === id ? { ...v, status, adminNote: cleanNote } : v
+          ),
+        }));
+
+        if (target?.userEmail) {
+          void sendPlatformNotification({
+            recipientEmail: target.userEmail,
+            senderEmail: currentUserEmail,
+            senderName: "Admin Sewakuy",
+            title:
+              status === "verified"
+                ? "Verifikasi KTP Disetujui ✅"
+                : "Verifikasi KTP Ditolak",
+            body:
+              cleanNote ??
+              (status === "verified"
+                ? `Identitas Anda untuk sewa "${target.itemName}" telah diverifikasi Admin.`
+                : `Pengajuan KTP Anda untuk "${target.itemName}" ditolak. Silakan ajukan ulang foto yang lebih jelas.`),
+            status: status === "verified" ? "Terverifikasi" : "Ditolak",
+            type: "ktp_update",
+            screen: "/(tabs)/sewa-saya",
+            itemName: target.itemName,
+            categoryName: "Verifikasi KTP",
+          });
+        }
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : "Gagal memproses verifikasi KTP.",
+        };
       }
     },
-    [currentUserEmail, state.verifications, updateState]
+    [currentUserEmail, currentUserId, role, state.verifications, updateState]
   );
 
   const fetchChatMessages = useCallback(async (itemId: string) => {
+    const epoch = platformEpochRef.current;
+    const targetStorageKey = currentStorageKeyRef.current;
     try {
       const { data, error } = await supabase
         .from("chat_messages")
@@ -1486,6 +1907,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         .eq("item_id", itemId)
         .order("created_at", { ascending: true });
 
+      if (epoch !== platformEpochRef.current) return;
       if (!error && Array.isArray(data)) {
         const cloudMessages = (data as SupabaseChatRow[]).map(mapSupabaseChat);
         setState((prev) => {
@@ -1496,7 +1918,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
               [itemId]: cloudMessages,
             },
           };
-          void savePersistentJson(STORAGE_KEY, next);
+          void savePersistentJson(targetStorageKey, next);
           return next;
         });
       }
@@ -1506,6 +1928,8 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const fetchAllChatThreads = useCallback(async () => {
+    const epoch = platformEpochRef.current;
+    const targetStorageKey = currentStorageKeyRef.current;
     try {
       const { data, error } = await supabase
         .from("chat_messages")
@@ -1513,6 +1937,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         .order("created_at", { ascending: true })
         .limit(300);
 
+      if (epoch !== platformEpochRef.current) return;
       if (!error && Array.isArray(data)) {
         const grouped: Record<string, ChatMessage[]> = {};
         (data as SupabaseChatRow[]).forEach((row) => {
@@ -1534,7 +1959,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
             ...prev,
             chatsByItem: mergedChats,
           };
-          void savePersistentJson(STORAGE_KEY, next);
+          void savePersistentJson(targetStorageKey, next);
           return next;
         });
       }
@@ -1636,41 +2061,70 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   );
 
   const getOrderExtra = useCallback(
-    (orderId: string, itemName?: string): OrderExtra | undefined => {
-      if (state.orderExtras[orderId]) return state.orderExtras[orderId];
-      if (!itemName) return undefined;
-      return Object.values(state.orderExtras).find(
-        (extra) => extra.itemName === itemName
-      );
+    (orderId: string): OrderExtra | undefined => {
+      if (!orderId) return undefined;
+      return state.orderExtras[orderId];
     },
     [state.orderExtras]
   );
 
   const attachConditionVideo = useCallback(
-    (orderKey: string, phase: "before" | "after", videoUri: string) => {
+    (
+      orderKey: string,
+      phase: "before" | "after",
+      videoUri: string
+    ): PlatformActionResult => {
+      if (!isCloudMediaUrl(videoUri)) {
+        return {
+          ok: false,
+          error:
+            "Video harus berhasil terunggah ke server (URL https://) dan bukan berkas lokal HP.",
+        };
+      }
+      const current = state.orderExtras[orderKey];
+      if (!current) {
+        return { ok: false, error: "Data transaksi pesanan tidak ditemukan." };
+      }
+      if (current.rentalStatus === "Selesai Dikembalikan") {
+        return {
+          ok: false,
+          error: "Pesanan sudah selesai sehingga video bukti terkunci permanen.",
+        };
+      }
       const nowIso = new Date().toISOString();
       updateState((prev) => {
-        const current = prev.orderExtras[orderKey];
-        if (!current) return prev;
+        const entry = prev.orderExtras[orderKey];
+        if (!entry || entry.rentalStatus === "Selesai Dikembalikan") {
+          return prev;
+        }
         return {
           ...prev,
           orderExtras: {
             ...prev.orderExtras,
             [orderKey]:
               phase === "before"
-                ? { ...current, beforeVideoUri: videoUri, beforeVideoAt: nowIso }
-                : { ...current, afterVideoUri: videoUri, afterVideoAt: nowIso },
+                ? { ...entry, beforeVideoUri: videoUri, beforeVideoAt: nowIso }
+                : { ...entry, afterVideoUri: videoUri, afterVideoAt: nowIso },
           },
         };
       });
+      return { ok: true };
     },
-    [updateState]
+    [state.orderExtras, updateState]
   );
 
   const completeOrderReturn = useCallback(
-    (orderKey: string): boolean => {
+    (
+      orderKey: string,
+      actorRole: "owner" | "admin" | "renter" = "renter"
+    ): boolean => {
+      if (actorRole !== "owner" && actorRole !== "admin") {
+        return false;
+      }
       const current = state.orderExtras[orderKey];
-      if (!current?.afterVideoUri) return false;
+      if (!current?.afterVideoUri || !isCloudMediaUrl(current.afterVideoUri)) {
+        return false;
+      }
       updateState((prev) => {
         const entry = prev.orderExtras[orderKey];
         if (!entry) return prev;
@@ -1689,8 +2143,10 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
 
   const submitReport = useCallback(
     (input: SubmitReportInput) => {
+      const reportId = `rep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const nowIso = new Date().toISOString();
       const report: UserReport = {
-        id: `rep-${Date.now()}`,
+        id: reportId,
         targetType: input.targetType,
         targetId: input.targetId,
         targetName: input.targetName,
@@ -1698,12 +2154,31 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         description: input.description.trim(),
         reporterEmail: currentUserEmail,
         status: "open",
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
       };
       updateState((prev) => ({
         ...prev,
-        reports: [report, ...prev.reports].slice(0, 30),
+        reports: [report, ...prev.reports].slice(0, 40),
       }));
+
+      void supabase
+        .from("user_reports")
+        .insert([
+          {
+            id: reportId,
+            target_type: input.targetType,
+            target_id: input.targetId,
+            target_name: input.targetName,
+            reason: input.reason,
+            description: input.description.trim(),
+            reporter_id: currentUserId || null,
+            reporter_email: normalizedCurrentEmail || currentUserEmail,
+            status: "open",
+            created_at: nowIso,
+          },
+        ])
+        .then(() => undefined, () => undefined);
+
       void sendPlatformNotification({
         recipientEmail: "admin@sewakuy.id",
         senderEmail: currentUserEmail,
@@ -1719,120 +2194,239 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         categoryName: "Laporan",
       });
     },
-    [currentUserEmail, currentUserName, updateState]
+    [
+      currentUserEmail,
+      currentUserId,
+      currentUserName,
+      normalizedCurrentEmail,
+      updateState,
+    ]
   );
 
   const updateReportStatus = useCallback(
-    (reportId: string, status: "reviewed" | "resolved", adminAction?: string) => {
+    async (
+      reportId: string,
+      status: "reviewed" | "resolved",
+      adminAction?: string
+    ): Promise<PlatformActionResult> => {
+      if (role !== "admin") {
+        return {
+          ok: false,
+          error: "Hanya Admin terverifikasi yang dapat memperbarui laporan.",
+        };
+      }
       const target = state.reports.find((r) => r.id === reportId);
-      updateState((prev) => ({
-        ...prev,
-        reports: prev.reports.map((r) =>
-          r.id === reportId ? { ...r, status, adminAction } : r
-        ),
-      }));
-      if (target?.reporterEmail) {
-        void sendPlatformNotification({
-          recipientEmail: target.reporterEmail,
-          senderEmail: currentUserEmail,
-          senderName: "Admin Sewakuy",
-          title:
-            status === "resolved"
-              ? "Laporan Anda Selesai Ditangani ✅"
-              : "Laporan Anda Sedang Ditinjau",
-          body:
-            adminAction ??
-            `Update untuk laporan "${target.targetName}" oleh Admin Sewakuy.`,
-          status: status === "resolved" ? "Selesai" : "Ditinjau",
-          type: "moderation_update",
-          screen: "/(tabs)/sewa-saya",
-          itemName: target.targetName,
-          categoryName: "Laporan",
-        });
+      try {
+        const { error } = await supabase
+          .from("user_reports")
+          .update({
+            status,
+            admin_action: adminAction ?? null,
+            resolved_by: currentUserId || null,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", reportId);
+
+        if (error) {
+          console.warn("Update user_reports server info:", error.message);
+        }
+
+        updateState((prev) => ({
+          ...prev,
+          reports: prev.reports.map((r) =>
+            r.id === reportId ? { ...r, status, adminAction } : r
+          ),
+        }));
+        if (target?.reporterEmail) {
+          void sendPlatformNotification({
+            recipientEmail: target.reporterEmail,
+            senderEmail: currentUserEmail,
+            senderName: "Admin Sewakuy",
+            title:
+              status === "resolved"
+                ? "Laporan Anda Selesai Ditangani ✅"
+                : "Laporan Anda Sedang Ditinjau",
+            body:
+              adminAction ??
+              `Update untuk laporan "${target.targetName}" oleh Admin Sewakuy.`,
+            status: status === "resolved" ? "Selesai" : "Ditinjau",
+            type: "moderation_update",
+            screen: "/(tabs)/sewa-saya",
+            itemName: target.targetName,
+            categoryName: "Laporan",
+          });
+        }
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : "Gagal memperbarui status laporan.",
+        };
       }
     },
-    [currentUserEmail, state.reports, updateState]
+    [currentUserEmail, currentUserId, role, state.reports, updateState]
   );
 
   const addOwnerReview = useCallback(
-    (input: {
+    async (input: {
       ownerEmail: string;
+      orderId: string;
       itemId?: string;
       itemName?: string;
       rating: number;
       comment: string;
-    }) => {
+      order?: RentalOrder | null;
+    }): Promise<PlatformActionResult> => {
       const cleanOwnerEmail = input.ownerEmail.trim().toLowerCase();
-      if (!cleanOwnerEmail) return;
+      if (!cleanOwnerEmail) {
+        return { ok: false, error: "Identitas pemilik tidak valid." };
+      }
+      if (!normalizedCurrentEmail) {
+        return { ok: false, error: "Silakan login untuk memberi ulasan." };
+      }
+      if (!input.order) {
+        return {
+          ok: false,
+          error: "Data pesanan selesai tidak ditemukan untuk diberi ulasan.",
+        };
+      }
+      const existingReviews = state.ownerReviews.map((r) => ({
+        orderId: (r as OwnerReview & { orderId?: string }).orderId,
+      }));
+      const check = canSubmitOrderReview({
+        orderStatus: input.order.orderStatus,
+        orderId: input.orderId,
+        orderRenterId: input.order.userId,
+        orderRenterEmail: input.order.renterEmail,
+        orderOwnerEmail: cleanOwnerEmail,
+        viewerUserId: currentUserId,
+        viewerEmail: normalizedCurrentEmail,
+        existingReviews,
+      });
+      if (!check.allowed) {
+        return { ok: false, error: check.reason };
+      }
+
       const clampedRating = Math.min(5, Math.max(1, Math.round(input.rating)));
-      const review: OwnerReview = {
+      const nowIso = new Date().toISOString();
+      const review: OwnerReview & { orderId?: string } = {
         id: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        orderId: input.orderId,
         ownerEmail: cleanOwnerEmail,
-        itemId: input.itemId,
-        itemName: input.itemName,
+        itemId: input.itemId ?? input.order.itemId,
+        itemName: input.itemName ?? input.order.name,
         reviewerName: currentUserName,
         reviewerEmail: currentUserEmail,
         rating: clampedRating,
         comment: input.comment.trim(),
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
       };
+
+      const { error } = await supabase.from("owner_reviews").insert([
+        {
+          id: review.id,
+          order_id: input.orderId,
+          item_id: review.itemId ?? null,
+          item_name: review.itemName ?? null,
+          owner_email: cleanOwnerEmail,
+          reviewer_id: currentUserId || null,
+          reviewer_email: normalizedCurrentEmail,
+          reviewer_name: currentUserName,
+          rating: clampedRating,
+          comment: review.comment,
+          created_at: nowIso,
+        },
+      ]);
+
+      if (error && error.message?.toLowerCase().includes("duplicate")) {
+        return { ok: false, error: "Pesanan ini sudah pernah Anda beri ulasan." };
+      }
+
       updateState((prev) => ({
         ...prev,
-        ownerReviews: [review, ...prev.ownerReviews].slice(0, 60),
+        ownerReviews: [review, ...prev.ownerReviews].slice(0, 80),
       }));
+      return { ok: true };
     },
-    [currentUserEmail, currentUserName, updateState]
+    [
+      currentUserEmail,
+      currentUserId,
+      currentUserName,
+      normalizedCurrentEmail,
+      state.ownerReviews,
+      updateState,
+    ]
   );
 
   const setItemDiscount = useCallback(
-    (itemId: string, discountPercent: number) => {
+    async (
+      itemId: string,
+      discountPercent: number
+    ): Promise<PlatformActionResult> => {
+      if (role !== "admin") {
+        return {
+          ok: false,
+          error: "Hanya Admin terverifikasi yang dapat mengatur diskon katalog.",
+        };
+      }
       const clamped = Math.min(80, Math.max(0, Math.round(discountPercent)));
       const matchedListing = state.myListings.find((i) => i.id === itemId);
       const matchedCatalog = catalogItems.find((i) => i.id === itemId);
       const productName =
         matchedListing?.name ?? matchedCatalog?.name ?? "Produk Sewakuy";
 
-      updateState((prev) => {
-        const nextDiscounts = { ...prev.itemDiscounts };
-        if (clamped > 0) {
-          nextDiscounts[itemId] = clamped;
-        } else {
-          delete nextDiscounts[itemId];
-        }
-        return {
-          ...prev,
-          itemDiscounts: nextDiscounts,
-          myListings: prev.myListings.map((item) =>
-            item.id === itemId
-              ? { ...item, discountPercent: clamped > 0 ? clamped : undefined }
-              : item
-          ),
-        };
-      });
+      try {
+        await supabase
+          .from("owner_listings")
+          .update({ discount_percent: clamped })
+          .eq("id", itemId);
 
-      void supabase
-        .from("owner_listings")
-        .update({ discount_percent: clamped })
-        .eq("id", itemId)
-        .then(() => undefined, () => undefined);
-
-      if (clamped > 0) {
-        void sendPlatformNotification({
-          recipientEmail: "all",
-          senderEmail: currentUserEmail,
-          senderName: "Promo Sewakuy",
-          title: `Promo Diskon ${clamped}%! 🔥`,
-          body: `${productName} kini diskon ${clamped}%. Ketuk untuk lihat harga promo & sewa sekarang!`,
-          status: `Diskon ${clamped}%`,
-          type: "promo_discount",
-          screen: "/item/[id]",
-          itemId,
-          itemName: productName,
-          categoryName: "Promo",
+        updateState((prev) => {
+          const nextDiscounts = { ...prev.itemDiscounts };
+          if (clamped > 0) {
+            nextDiscounts[itemId] = clamped;
+          } else {
+            delete nextDiscounts[itemId];
+          }
+          return {
+            ...prev,
+            itemDiscounts: nextDiscounts,
+            myListings: prev.myListings.map((item) =>
+              item.id === itemId
+                ? { ...item, discountPercent: clamped > 0 ? clamped : undefined }
+                : item
+            ),
+          };
         });
+
+        if (clamped > 0) {
+          void sendPlatformNotification({
+            recipientEmail: "all",
+            senderEmail: currentUserEmail,
+            senderName: "Promo Sewakuy",
+            title: `Promo Diskon ${clamped}%! 🔥`,
+            body: `${productName} kini diskon ${clamped}%. Ketuk untuk lihat harga promo & sewa sekarang!`,
+            status: `Diskon ${clamped}%`,
+            type: "promo_discount",
+            screen: "/item/[id]",
+            itemId,
+            itemName: productName,
+            categoryName: "Promo",
+          });
+        }
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error ? err.message : "Gagal menyimpan diskon.",
+        };
       }
     },
-    [currentUserEmail, state.myListings, updateState]
+    [currentUserEmail, role, state.myListings, updateState]
   );
 
   const applyItemDiscount = useCallback(
@@ -1870,9 +2464,19 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   );
 
   const warnUserByEmail = useCallback(
-    (email: string, name: string, reason: string) => {
+    async (
+      email: string,
+      name: string,
+      reason: string
+    ): Promise<PlatformActionResult> => {
+      if (role !== "admin") {
+        return {
+          ok: false,
+          error: "Hanya Admin terverifikasi yang dapat mengirim peringatan.",
+        };
+      }
       const cleanEmail = email.trim().toLowerCase();
-      if (!cleanEmail) return;
+      if (!cleanEmail) return { ok: false, error: "Email pengguna tidak valid." };
 
       const existing = managedUsers.find(
         (acc) => acc.email.trim().toLowerCase() === cleanEmail
@@ -1880,6 +2484,27 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       const nextWarningCount = (existing?.warning_count ?? 0) + 1;
       const targetName =
         existing?.name || name.trim() || cleanEmail.split("@")[0] || "Pengguna";
+
+      const { error } = await supabase.from("app_users").upsert(
+        {
+          auth_id: existing?.id ?? null,
+          email: cleanEmail,
+          name: targetName,
+          role: existing?.role ?? "user",
+          is_blocked: existing?.is_blocked ?? false,
+          warning_count: nextWarningCount,
+          last_warning_reason: reason,
+          last_login_at: existing?.last_login_at ?? new Date().toISOString(),
+        },
+        { onConflict: "email" }
+      );
+
+      if (error) {
+        return {
+          ok: false,
+          error: `Gagal menyimpan peringatan ke server: ${error.message}`,
+        };
+      }
 
       updateState((prev) => {
         const hasMatch = prev.managedUsers.some(
@@ -1911,23 +2536,6 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         return { ...prev, managedUsers: nextUsers };
       });
 
-      void supabase
-        .from("app_users")
-        .upsert(
-          {
-            auth_id: existing?.id ?? null,
-            email: cleanEmail,
-            name: targetName,
-            role: existing?.role ?? "user",
-            is_blocked: existing?.is_blocked ?? false,
-            warning_count: nextWarningCount,
-            last_warning_reason: reason,
-            last_login_at: existing?.last_login_at ?? new Date().toISOString(),
-          },
-          { onConflict: "email" }
-        )
-        .then(() => undefined, () => undefined);
-
       void sendPlatformNotification({
         recipientEmail: cleanEmail,
         senderEmail: currentUserEmail,
@@ -1940,13 +2548,49 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         itemName: "Peringatan Batas Waktu / Akun",
         categoryName: "Admin",
       });
+      return { ok: true };
     },
-    [currentUserEmail, managedUsers, updateState]
+    [currentUserEmail, managedUsers, role, updateState]
   );
 
   const warnUserAccount = useCallback(
-    (accountId: string, reason: string) => {
+    async (
+      accountId: string,
+      reason: string
+    ): Promise<PlatformActionResult> => {
+      if (role !== "admin") {
+        return {
+          ok: false,
+          error: "Hanya Admin terverifikasi yang dapat mengirim peringatan.",
+        };
+      }
       const target = managedUsers.find((acc) => acc.id === accountId);
+      if (!target?.email) {
+        return { ok: false, error: "Akun pengguna tidak ditemukan." };
+      }
+
+      const nextCount = target.warning_count + 1;
+      const { error } = await supabase.from("app_users").upsert(
+        {
+          auth_id: target.id,
+          email: target.email.trim().toLowerCase(),
+          name: target.name,
+          role: target.role,
+          is_blocked: target.is_blocked,
+          warning_count: nextCount,
+          last_warning_reason: reason,
+          last_login_at: target.last_login_at ?? new Date().toISOString(),
+        },
+        { onConflict: "email" }
+      );
+
+      if (error) {
+        return {
+          ok: false,
+          error: `Gagal memperbarui status peringatan: ${error.message}`,
+        };
+      }
+
       updateState((prev) => {
         const base = prev.managedUsers.some((a) => a.id === accountId)
           ? prev.managedUsers
@@ -1965,45 +2609,58 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         };
       });
 
-      if (target?.email) {
-        const nextCount = target.warning_count + 1;
-        void supabase
-          .from("app_users")
-          .upsert(
-            {
-              auth_id: target.id,
-              email: target.email.trim().toLowerCase(),
-              name: target.name,
-              role: target.role,
-              is_blocked: target.is_blocked,
-              warning_count: nextCount,
-              last_warning_reason: reason,
-              last_login_at: target.last_login_at ?? new Date().toISOString(),
-            },
-            { onConflict: "email" }
-          )
-          .then(() => undefined, () => undefined);
-
-        void sendPlatformNotification({
-          recipientEmail: target.email,
-          senderEmail: currentUserEmail,
-          senderName: "Admin Sewakuy",
-          title: `Peringatan Admin (${nextCount}x) ⚠️`,
-          body: `${reason} Ketuk untuk melihat detail peringatan.`,
-          status: "Peringatan",
-          type: "admin_warning",
-          screen: "/peringatan",
-          itemName: "Status Akun Sewakuy",
-          categoryName: "Admin",
-        });
-      }
+      void sendPlatformNotification({
+        recipientEmail: target.email,
+        senderEmail: currentUserEmail,
+        senderName: "Admin Sewakuy",
+        title: `Peringatan Admin (${nextCount}x) ⚠️`,
+        body: `${reason} Ketuk untuk melihat detail peringatan.`,
+        status: "Peringatan",
+        type: "admin_warning",
+        screen: "/peringatan",
+        itemName: "Status Akun Sewakuy",
+        categoryName: "Admin",
+      });
+      return { ok: true };
     },
-    [currentUserEmail, managedUsers, updateState]
+    [currentUserEmail, managedUsers, role, updateState]
   );
 
   const toggleBlockUserAccount = useCallback(
-    (accountId: string) => {
+    async (accountId: string): Promise<PlatformActionResult> => {
+      if (role !== "admin") {
+        return {
+          ok: false,
+          error: "Hanya Admin terverifikasi yang dapat memblokir atau memulihkan akun.",
+        };
+      }
       const target = managedUsers.find((acc) => acc.id === accountId);
+      if (!target?.email) {
+        return { ok: false, error: "Akun pengguna tidak ditemukan." };
+      }
+
+      const nextBlocked = !target.is_blocked;
+      const { error } = await supabase.from("app_users").upsert(
+        {
+          auth_id: target.id,
+          email: target.email.trim().toLowerCase(),
+          name: target.name,
+          role: target.role,
+          is_blocked: nextBlocked,
+          warning_count: target.warning_count,
+          last_warning_reason: target.last_warning_reason ?? null,
+          last_login_at: target.last_login_at ?? new Date().toISOString(),
+        },
+        { onConflict: "email" }
+      );
+
+      if (error) {
+        return {
+          ok: false,
+          error: `Gagal menyimpan status blokir di server: ${error.message}`,
+        };
+      }
+
       updateState((prev) => {
         const base = prev.managedUsers.some((a) => a.id === accountId)
           ? prev.managedUsers
@@ -2012,50 +2669,31 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           ...prev,
           managedUsers: base.map((acc) =>
             acc.id === accountId
-              ? { ...acc, is_blocked: !acc.is_blocked }
+              ? { ...acc, is_blocked: nextBlocked }
               : acc
           ),
         };
       });
 
-      if (target?.email) {
-        const nextBlocked = !target.is_blocked;
-        void supabase
-          .from("app_users")
-          .upsert(
-            {
-              auth_id: target.id,
-              email: target.email.trim().toLowerCase(),
-              name: target.name,
-              role: target.role,
-              is_blocked: nextBlocked,
-              warning_count: target.warning_count,
-              last_warning_reason: target.last_warning_reason ?? null,
-              last_login_at: target.last_login_at ?? new Date().toISOString(),
-            },
-            { onConflict: "email" }
-          )
-          .then(() => undefined, () => undefined);
-
-        void sendPlatformNotification({
-          recipientEmail: target.email,
-          senderEmail: currentUserEmail,
-          senderName: "Admin Sewakuy",
-          title: nextBlocked
-            ? "Akun Anda Diblokir Admin ⛔"
-            : "Akun Anda Dipulihkan ✅",
-          body: nextBlocked
-            ? "Akun Anda diblokir sementara karena pelanggaran aturan Sewakuy. Ketuk untuk melihat detail peringatan."
-            : "Akun Anda telah diaktifkan kembali oleh Admin Sewakuy. Ketuk untuk melihat detail.",
-          status: nextBlocked ? "Diblokir" : "Dipulihkan",
-          type: "admin_warning",
-          screen: "/peringatan",
-          itemName: "Status Akun Sewakuy",
-          categoryName: "Admin",
-        });
-      }
+      void sendPlatformNotification({
+        recipientEmail: target.email,
+        senderEmail: currentUserEmail,
+        senderName: "Admin Sewakuy",
+        title: nextBlocked
+          ? "Akun Anda Diblokir Admin ⛔"
+          : "Akun Anda Dipulihkan ✅",
+        body: nextBlocked
+          ? "Akun Anda diblokir sementara karena pelanggaran aturan Sewakuy. Ketuk untuk melihat detail peringatan."
+          : "Akun Anda telah diaktifkan kembali oleh Admin Sewakuy. Ketuk untuk melihat detail.",
+        status: nextBlocked ? "Diblokir" : "Dipulihkan",
+        type: "admin_warning",
+        screen: "/peringatan",
+        itemName: "Status Akun Sewakuy",
+        categoryName: "Admin",
+      });
+      return { ok: true };
     },
-    [currentUserEmail, managedUsers, updateState]
+    [currentUserEmail, managedUsers, role, updateState]
   );
 
   // Hanya tampilkan barang milik akun yang sedang login (penyewa tidak melihat/mengedit barang pemilik lain)
@@ -2071,14 +2709,30 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     () =>
       state.myListings
         .filter((listing) => listing.status === "approved")
-        .map((listing) =>
-          applyItemDiscount({
+        .map((listing) => {
+          const itemReviews = state.ownerReviews.filter(
+            (r) =>
+              (r.itemId && r.itemId === listing.id) ||
+              (!r.itemId &&
+                r.ownerEmail.trim().toLowerCase() ===
+                  listing.ownerEmail.trim().toLowerCase())
+          );
+          const avgRating =
+            itemReviews.length > 0
+              ? Number(
+                  (
+                    itemReviews.reduce((sum, r) => sum + r.rating, 0) /
+                    itemReviews.length
+                  ).toFixed(1)
+                )
+              : 0;
+          return applyItemDiscount({
             id: listing.id,
             name: listing.name,
             categoryId: listing.categoryId,
             pricePerDay: listing.pricePerDay,
             discountPercent: listing.discountPercent,
-            rating: 5.0,
+            rating: avgRating,
             area: listing.pickupLocation,
             address: listing.pickupLocation,
             latitude: listing.latitude,
@@ -2086,9 +2740,9 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
             imageSeed: listing.id,
             imageUrl: listing.photoUri,
             badge: `Disewakan oleh ${listing.ownerName}`,
-          })
-        ),
-    [state.myListings, applyItemDiscount]
+          });
+        }),
+    [state.myListings, state.ownerReviews, applyItemDiscount]
   );
 
   const value = useMemo<PlatformContextValue>(
@@ -2100,6 +2754,8 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       isRefreshingUsers,
       refreshListings,
       refreshManagedUsers,
+      refreshVerifications,
+      refreshReports,
       currentUserAccount,
       isCurrentUserBlocked,
       verifications: state.verifications,
@@ -2139,6 +2795,8 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       isRefreshingUsers,
       refreshListings,
       refreshManagedUsers,
+      refreshVerifications,
+      refreshReports,
       currentUserAccount,
       isCurrentUserBlocked,
       managedUsers,

@@ -405,9 +405,17 @@ export default function AnimatedSplashScreen({
             },
           ]}
         >
-          <Text style={styles.brandTitle}>
-            Sewakuy<Text style={styles.brandDot}>.</Text>
-          </Text>
+          <View style={styles.brandLockupRow}>
+            <Image
+              source={require("../../assets/images/splash-icon.png")}
+              style={styles.brandEmblem}
+              resizeMode="contain"
+              accessibilityLabel="Ikon Sewakuy"
+            />
+            <Text style={styles.brandTitle}>
+              Sewakuy<Text style={styles.brandDot}>.</Text>
+            </Text>
+          </View>
           <Animated.View
             style={[
               styles.emeraldBar,
@@ -484,6 +492,15 @@ const styles = StyleSheet.create({
     height: 260,
     borderRadius: 130,
     backgroundColor: "#F0FDF4",
+  },
+  brandLockupRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  brandEmblem: {
+    width: 38,
+    height: 38,
   },
   centerBlock: {
     flex: 1,

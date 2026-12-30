@@ -167,7 +167,14 @@ export default function Profil() {
     }
     if (Platform.OS === "web") {
       if (window.confirm(`Hapus "${item.name}" dari daftar barang disewakan?`)) {
-        deleteOwnerListing(item.id);
+        void deleteOwnerListing(item.id).then((res) => {
+          if (!res.ok) {
+            showNotice(
+              "Gagal Menghapus",
+              res.error ?? "Barang tidak dapat dihapus saat ini."
+            );
+          }
+        });
       }
       return;
     }
@@ -179,7 +186,15 @@ export default function Profil() {
         {
           text: "Hapus",
           style: "destructive",
-          onPress: () => deleteOwnerListing(item.id),
+          onPress: () =>
+            void deleteOwnerListing(item.id).then((res) => {
+              if (!res.ok) {
+                showNotice(
+                  "Gagal Menghapus",
+                  res.error ?? "Barang tidak dapat dihapus saat ini."
+                );
+              }
+            }),
         },
       ]
     );
@@ -263,29 +278,34 @@ export default function Profil() {
     }
 
     if (editingListingId) {
-      const updated = updateOwnerListing(editingListingId, {
-        name: listingName,
-        categoryId: listingCategory,
-        pricePerDay: parsedPrice,
-        pickupLocation: listingLocation,
-        latitude: listingCoords?.latitude,
-        longitude: listingCoords?.longitude,
-        photoUri: listingPhotoUri,
-        photoBase64: listingPhotoBase64,
-        availability: listingAvailability,
-      });
-      setShowAddListingModal(false);
-      setEditingListingId(null);
-      if (updated) {
-        showNotice(
-          "Barang Diperbarui",
-          `Perubahan pada "${listingName.trim()}" berhasil disimpan dan disinkronkan.`
-        );
-      } else {
-        showNotice(
-          "Akses Ditolak",
-          "Hanya pemilik barang yang diizinkan mengubah data barang ini."
-        );
+      setIsSavingListing(true);
+      try {
+        const res = await updateOwnerListing(editingListingId, {
+          name: listingName,
+          categoryId: listingCategory,
+          pricePerDay: parsedPrice,
+          pickupLocation: listingLocation,
+          latitude: listingCoords?.latitude,
+          longitude: listingCoords?.longitude,
+          photoUri: listingPhotoUri,
+          photoBase64: listingPhotoBase64,
+          availability: listingAvailability,
+        });
+        if (res.ok) {
+          setShowAddListingModal(false);
+          setEditingListingId(null);
+          showNotice(
+            "Barang Diperbarui",
+            `Perubahan pada "${listingName.trim()}" berhasil disimpan di server.`
+          );
+        } else {
+          showNotice(
+            "Pembaruan Ditolak",
+            res.error ?? "Gagal memperbarui barang."
+          );
+        }
+      } finally {
+        setIsSavingListing(false);
       }
       return;
     }
@@ -304,23 +324,23 @@ export default function Profil() {
         availability: listingAvailability,
       });
 
-      setListingName("");
-      setListingPrice("");
-      setListingLocation("");
-      setListingCoords(null);
-      setListingPhotoUri(null);
-      setListingPhotoBase64(null);
-      setShowAddListingModal(false);
-
-      if (result.syncedToCloud) {
+      if (result.ok && result.syncedToCloud) {
+        setListingName("");
+        setListingPrice("");
+        setListingLocation("");
+        setListingCoords(null);
+        setListingPhotoUri(null);
+        setListingPhotoBase64(null);
+        setShowAddListingModal(false);
         showNotice(
-          "Berhasil Dipublikasikan ke Cloud!",
-          "Barang Anda tersimpan di Supabase dan otomatis muncul di Beranda semua akun & HP lain."
+          "Terkirim untuk Moderasi Admin!",
+          "Barang Anda tersimpan di Supabase dengan status Menunggu Moderasi. Setelah disetujui Admin, barang otomatis tayang di Beranda."
         );
       } else {
         showNotice(
-          "Tersimpan Lokal (Gagal Sync Cloud)",
-          `Gagal mengirim ke Supabase: ${result.error ?? "Periksa koneksi internet & tabel owner_listings."}`
+          "Gagal Mempublikasikan Barang",
+          result.error ??
+            "Periksa koneksi internet & konfigurasi Supabase sebelum mengunggah barang."
         );
       }
     } finally {
@@ -1168,7 +1188,9 @@ const styles = StyleSheet.create({
     width: 88,
     height: 88,
     borderRadius: 44,
-    backgroundColor: "#fde8c4",
+    backgroundColor: "#ECFDF5",
+    borderWidth: 2,
+    borderColor: "#A7F3D0",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1186,7 +1208,7 @@ const styles = StyleSheet.create({
     width: 30,
     height: 30,
     borderRadius: 15,
-    backgroundColor: colors.primary,
+    backgroundColor: colors.accent,
     borderWidth: 2,
     borderColor: "#fff",
     alignItems: "center",
@@ -1220,7 +1242,9 @@ const styles = StyleSheet.create({
     backgroundColor: "#e0e7ff",
   },
   roleBadgeUser: {
-    backgroundColor: "#fde8c4",
+    backgroundColor: "#ECFDF5",
+    borderWidth: 1,
+    borderColor: "#A7F3D0",
   },
   roleBadgeText: {
     fontSize: 12,
@@ -1230,7 +1254,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
-    backgroundColor: "#f3f4f6",
+    backgroundColor: "#F1F5F9",
     borderRadius: 14,
     padding: 14,
   },
@@ -1252,7 +1276,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 6,
-    backgroundColor: colors.primary,
+    backgroundColor: colors.accent,
     paddingVertical: 10,
     borderRadius: 12,
   },
@@ -1267,7 +1291,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 6,
-    backgroundColor: "#fde8c4",
+    backgroundColor: "#ECFDF5",
+    borderWidth: 1,
+    borderColor: "#A7F3D0",
     paddingVertical: 10,
     borderRadius: 12,
   },
@@ -1307,7 +1333,7 @@ const styles = StyleSheet.create({
     width: 40,
     height: 40,
     borderRadius: 12,
-    backgroundColor: "#fde8c4",
+    backgroundColor: "#ECFDF5",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -1359,7 +1385,7 @@ const styles = StyleSheet.create({
     width: 68,
     height: 68,
     borderRadius: 34,
-    backgroundColor: "#fde8c4",
+    backgroundColor: "#ECFDF5",
     alignItems: "center",
     justifyContent: "center",
     marginBottom: 14,
@@ -1382,7 +1408,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
-    backgroundColor: colors.primary,
+    backgroundColor: colors.accent,
     borderRadius: 14,
     paddingVertical: 13,
     paddingHorizontal: 20,
@@ -1431,7 +1457,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
-    backgroundColor: colors.primary,
+    backgroundColor: colors.accent,
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 12,
@@ -1512,14 +1538,14 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 4,
-    backgroundColor: "#dcfce7",
+    backgroundColor: "#DCFCE7",
     paddingVertical: 6,
     borderRadius: 8,
   },
   chatListingBtnText: {
     fontSize: 12,
     fontWeight: "700",
-    color: "#15803d",
+    color: "#047857",
   },
   editListingBtn: {
     flex: 1,
@@ -1527,14 +1553,14 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 4,
-    backgroundColor: "#fde8c4",
+    backgroundColor: "#F1F5F9",
     paddingVertical: 6,
     borderRadius: 8,
   },
   editListingBtnText: {
     fontSize: 12,
     fontWeight: "700",
-    color: colors.primary,
+    color: "#334155",
   },
   deleteListingBtn: {
     flex: 1,
@@ -1598,7 +1624,7 @@ const styles = StyleSheet.create({
     backgroundColor: "#f3f4f6",
   },
   catChipActive: {
-    backgroundColor: "#fde8c4",
+    backgroundColor: "#DCFCE7",
   },
   catChipText: {
     fontSize: 12,
@@ -1634,7 +1660,9 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    backgroundColor: "#ffedd5",
+    backgroundColor: "#FFF7ED",
+    borderWidth: 1,
+    borderColor: "#FED7AA",
     borderRadius: 12,
     padding: 10,
     marginTop: 12,

@@ -68,6 +68,34 @@ export interface ExternalProductsResponse {
 
 export type UserRole = "user" | "admin";
 
+export type ModerationStatus = "approved" | "pending" | "rejected";
+export type ListingAvailability = "Aktif" | "Sedang Disewa" | "Rusak / Perawatan";
+
+export type OrderStatus =
+  | "pending_verification"
+  | "ktp_rejected"
+  | "pending_owner"
+  | "awaiting_payment"
+  | "ready_for_pickup"
+  | "active"
+  | "return_requested"
+  | "disputed"
+  | "completed"
+  | "rejected"
+  | "cancelled"
+  | "expired";
+
+export type PaymentStatus =
+  | "unpaid"
+  | "pending_confirmation"
+  | "paid"
+  | "failed"
+  | "expired"
+  | "refund_pending"
+  | "refunded";
+
+export type DisputeStatus = "none" | "open" | "reviewed" | "resolved";
+
 export interface UserProfile {
   id: string;
   name: string;
